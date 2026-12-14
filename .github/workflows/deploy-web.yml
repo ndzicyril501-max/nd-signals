@@ -50,5 +50,11 @@ jobs:
         with:
           path: mobile/dist
 
+      # deploy-pages sometimes queries the run's artifacts before the upload
+      # above is visible and fails with "No artifacts named github-pages";
+      # a short pause avoids that race.
+      - name: Wait for artifact to register
+        run: sleep 20
+
       - id: deployment
         uses: actions/deploy-pages@v4
