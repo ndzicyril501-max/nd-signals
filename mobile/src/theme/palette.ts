@@ -18,6 +18,8 @@ export interface Colors {
   iconGray: string;
   neutralLine: string;
   danger: string;
+  warning: string;
+  success: string;
 }
 
 // Dark ("Nocturne") ground, recolored from gold to the ND Group EX purple.
@@ -41,6 +43,8 @@ export const darkColors: Colors = {
   iconGray: '#c3cad2',
   neutralLine: '#595d6c',
   danger: '#b0473e',
+  warning: '#e0a03a',
+  success: '#3fb68b',
 };
 
 // Light ground matching the ND Group EX exchange site: lavender-white
@@ -67,6 +71,8 @@ export const lightColors: Colors = {
   iconGray: '#514c66',
   neutralLine: '#c7c2d9',
   danger: '#c1443a',
+  warning: '#b26b00',
+  success: '#1f8a5f',
 };
 
 export const fonts = {

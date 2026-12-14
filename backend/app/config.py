@@ -23,7 +23,10 @@ TIMEFRAMES = [("60", "1H"), ("240", "4H"), ("D", "1D")]
 
 # ---- Operational (not strategy) ----
 UNIVERSE_REFRESH_SEC = 5 * 60    # universe is recomputed from 24h tickers every 5 min
-SCAN_INTERVAL_SEC = 5 * 60       # standalone loop cadence (the deployed app is cron-driven)
+SCAN_INTERVAL_SEC = 5 * 60       # scan cadence (in-process scheduler and standalone loop)
+# Run the scan schedule inside the API process (see app/main.py). Set to 0
+# to rely only on an external cron hitting /internal/run-scan-now.
+INTERNAL_SCHEDULER = os.environ.get("INTERNAL_SCHEDULER", "1") == "1"
 SCAN_WORKERS = 4                 # parallel kline fetches per scan
 SCAN_REQUEST_DELAY_SEC = 0.05    # per-worker pause between kline requests
 

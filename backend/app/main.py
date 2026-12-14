@@ -1,10 +1,11 @@
 import threading
+import time
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth import require_api_key
-from app.config import CORS_ORIGINS
+from app.config import CORS_ORIGINS, INTERNAL_SCHEDULER, SCAN_INTERVAL_SEC
 from app.db import init_db
 from app.routers import devices, signals, stats
 from app.scan_loop import run_once
@@ -34,9 +35,26 @@ app.include_router(stats.router)
 _scan_lock = threading.Lock()
 
 
+def _scheduler_loop():
+    """In-process scan schedule: one scan right after boot (Render's free
+    disk is wiped on every redeploy/restart, so this repopulates signals
+    immediately), then one every SCAN_INTERVAL_SEC while the instance is
+    awake. The external cron only has to keep the instance awake -- any
+    request does that, even an unauthenticated GET /health. A cron hit on
+    /internal/run-scan-now still works; the lock stops overlapping scans."""
+    while True:
+        try:
+            _run_once_if_not_running()
+        except Exception as e:
+            print("[ERROR] scheduled scan failed:", e)
+        time.sleep(SCAN_INTERVAL_SEC)
+
+
 @app.on_event("startup")
 def on_startup():
     init_db()
+    if INTERNAL_SCHEDULER:
+        threading.Thread(target=_scheduler_loop, daemon=True, name="scan-scheduler").start()
 
 
 @app.get("/health")

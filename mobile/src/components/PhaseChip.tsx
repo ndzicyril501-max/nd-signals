@@ -14,7 +14,7 @@ function kindStyle(colors: Colors): Record<ChipKind, { label: string; color: str
     tp3: { label: 'TP3 HIT', color: colors.accent, bg: withAlpha(colors.accent, 0.14), border: withAlpha(colors.accent, 0.4) },
     sl: { label: 'STOPPED OUT', color: colors.danger, bg: withAlpha(colors.danger, 0.14), border: withAlpha(colors.danger, 0.4) },
     sell: { label: 'SELL', color: colors.danger, bg: 'transparent', border: withAlpha(colors.danger, 0.45) },
-    buy: { label: 'BUY', color: colors.accent, bg: 'transparent', border: withAlpha(colors.accent, 0.45) },
+    buy: { label: 'BUY', color: colors.success, bg: 'transparent', border: withAlpha(colors.success, 0.45) },
     taken: { label: 'TAKEN', color: colors.textPrimary, bg: withAlpha(colors.textPrimary, 0.1) },
   };
 }

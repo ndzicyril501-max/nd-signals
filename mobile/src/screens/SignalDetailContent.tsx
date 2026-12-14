@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useSignalDetail } from '../api/hooks';
+import { useInterval, useSignalDetail } from '../api/hooks';
 import { setSignalOutcome, setSignalTaken } from '../api/client';
-import { Outcome, SignalDetail } from '../types/signal';
+import { fmtPrice, Outcome, SignalDetail } from '../types/signal';
 import PhaseChip from '../components/PhaseChip';
 import PositionGauge from '../components/PositionGauge';
 import { setSelectedSignalId } from '../state/navStore';
@@ -143,7 +143,9 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export default function SignalDetailContent({ signalId, onBack }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const { data: s, loading, error, refetch } = useSignalDetail(signalId);
+  const { data: s, loading, error, refetch, poll } = useSignalDetail(signalId);
+  // Stage and live price keep updating while the detail is open.
+  useInterval(poll, 20_000);
   const insets = useSafeAreaInsets();
   const notFound = error != null && /\b404\b/.test(error);
 
@@ -230,13 +232,13 @@ export default function SignalDetailContent({ signalId, onBack }: Props) {
           <Section title="TRADE PLAN">
             <View style={styles.card}>
               <Row label="Side" value={s.side === 'buy' ? 'BUY (long)' : 'SELL (short)'} />
-              <Row label="Zone (OB)" value={`${s.zone_low} – ${s.zone_high}`} />
-              <Row label="Entry" value={`${s.entry} (${s.entry_method})`} />
-              <Row label="Stop Loss" value={`${s.sl} (${pctFrom(s.entry, s.sl)})`} />
-              <Row label="TP1" value={`${s.tp1} (${pctFrom(s.entry, s.tp1)})`} />
-              <Row label="TP2" value={`${s.tp2} (${pctFrom(s.entry, s.tp2)})`} />
-              <Row label="TP3" value={`${s.tp3} (${pctFrom(s.entry, s.tp3)})`} />
-              <Row label="R:R (to TP3)" value={`${s.rr}:1 (risk ${s.risk})`} />
+              <Row label="Zone (OB)" value={`${fmtPrice(s.zone_low)} – ${fmtPrice(s.zone_high)}`} />
+              <Row label="Entry" value={`${fmtPrice(s.entry)} (${s.entry_method})`} />
+              <Row label="Stop Loss" value={`${fmtPrice(s.sl)} (${pctFrom(s.entry, s.sl)})`} />
+              <Row label="TP1" value={`${fmtPrice(s.tp1)} (${pctFrom(s.entry, s.tp1)})`} />
+              <Row label="TP2" value={`${fmtPrice(s.tp2)} (${pctFrom(s.entry, s.tp2)})`} />
+              <Row label="TP3" value={`${fmtPrice(s.tp3)} (${pctFrom(s.entry, s.tp3)})`} />
+              <Row label="R:R (to TP3)" value={`${s.rr}:1 (risk ${fmtPrice(s.risk)})`} />
             </View>
           </Section>
 

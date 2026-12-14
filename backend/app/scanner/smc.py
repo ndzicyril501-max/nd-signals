@@ -146,7 +146,7 @@ def _fib_ladder(zone_low, zone_high, side):
     return {str(r): round(zone_high - h * r, 8) for r in FIB_LEVELS}
 
 
-def _location(side, price, zone_low, zone_high, entry, at_entry_tol_pct):
+def location(side, price, zone_low, zone_high, entry, at_entry_tol_pct):
     """§9: in-zone, at-entry and distance-to-zone (0 inside the zone)."""
     in_zone = zone_low <= price <= zone_high
     at_entry = abs(entry - price) / price <= at_entry_tol_pct / 100
@@ -235,7 +235,7 @@ def buy_setup(bars, atr, state, price, at_entry_tol_pct):
 def _finish(side, bars, ob, zl, zh, entry, sl, tp1, tp2, tp3, rr, flags, price, state,
             at_entry_tol_pct):
     score = 5 + sum((2 if k == "price at zone (+2)" else 1) for k, v in flags.items() if v)
-    in_zone, at_entry, dist, stage = _location(side, price, zl, zh, entry, at_entry_tol_pct)
+    in_zone, at_entry, dist, stage = location(side, price, zl, zh, entry, at_entry_tol_pct)
     return {
         "valid": True,
         "side": side,

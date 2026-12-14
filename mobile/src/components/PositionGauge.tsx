@@ -2,6 +2,7 @@ import { useId, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { Colors, fonts, useTheme } from '../theme';
+import { fmtPrice } from '../types/signal';
 
 export interface Levels {
   sl: number;
@@ -45,7 +46,7 @@ export default function PositionGauge({ sl, entry, tp1, tp2, tp3, currentPrice, 
       {variant === 'detailed' && markerPct != null && (
         <View style={[styles.currentBadgeWrap, { left: `${markerPct}%` }]}>
           <View style={styles.currentBadge}>
-            <Text style={styles.currentBadgeText}>{currentPrice} · CURRENT</Text>
+            <Text style={styles.currentBadgeText}>{fmtPrice(currentPrice)} · CURRENT</Text>
           </View>
         </View>
       )}
@@ -73,9 +74,9 @@ export default function PositionGauge({ sl, entry, tp1, tp2, tp3, currentPrice, 
 
       {variant === 'compact' ? (
         <View style={styles.compactLabels}>
-          <Text style={styles.compactLabel}>SL {sl}</Text>
-          <Text style={[styles.compactLabel, styles.compactLabelAccent]}>ENTRY {entry}</Text>
-          <Text style={styles.compactLabel}>TP3 {tp3}</Text>
+          <Text style={styles.compactLabel}>SL {fmtPrice(sl)}</Text>
+          <Text style={[styles.compactLabel, styles.compactLabelAccent]}>ENTRY {fmtPrice(entry)}</Text>
+          <Text style={styles.compactLabel}>TP3 {fmtPrice(tp3)}</Text>
         </View>
       ) : (
         <View style={styles.detailedLabels}>
@@ -88,7 +89,7 @@ export default function PositionGauge({ sl, entry, tp1, tp2, tp3, currentPrice, 
           ].map((row) => (
             <View key={row.name} style={[styles.detailedLabelWrap, { left: `${pct(levels, row.value)}%` }]}>
               <Text style={[styles.detailedLabelName, { color: row.color }]}>{row.name}</Text>
-              <Text style={[styles.detailedLabelValue, { color: row.color }]}>{row.value}</Text>
+              <Text style={[styles.detailedLabelValue, { color: row.color }]}>{fmtPrice(row.value)}</Text>
             </View>
           ))}
         </View>

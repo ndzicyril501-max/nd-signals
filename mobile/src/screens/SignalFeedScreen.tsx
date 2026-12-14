@@ -1,44 +1,38 @@
 import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
-import { FlatList, Platform, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { FlatList, Platform, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useSignals, useStatsSummary, usePerformance } from '../api/hooks';
-import { Side, SignalListItem, unrealizedPct } from '../types/signal';
+import { useInterval, useSignals, useStatsSummary, usePerformance } from '../api/hooks';
+import { relativeTime, Side, SignalListItem, Stage, STAGE_LABEL } from '../types/signal';
 import { ClosedLogEntry } from '../types/stats';
-import ScoreBadge from '../components/ScoreBadge';
-import PhaseChip from '../components/PhaseChip';
-import PositionGauge from '../components/PositionGauge';
+import Dropdown from '../components/Dropdown';
+import SignalCard from '../components/SignalCard';
+import SignalsTable from '../components/SignalsTable';
 import StatCard from '../components/StatCard';
 import ScanCountdown from '../components/ScanCountdown';
 import { Colors, fonts, radius, spacing, useTheme, withAlpha } from '../theme';
 
 type Tab = 'active' | 'done';
 type SideFilter = 'all' | Side;
+type TfFilter = 'all' | '1H' | '4H' | '1D';
+type StageFilter = 'all' | Stage;
 
 interface Props {
   onSelectSignal: (signalId: number) => void;
-  // Web split-view only: which row (if any) is currently shown in the
-  // adjoining detail pane, so the list can highlight it.
+  // Web only: which row (if any) is open in the detail drawer.
   selectedSignalId?: number | null;
-  // Web split-view only: renders the list in a fixed-width left pane next to
-  // this content instead of taking the full width (mobile has no such pane
-  // -- it navigates to a full-screen detail route instead).
-  rightPane?: ReactNode;
+  // Web only: the detail view, shown as a drawer over the right side of the
+  // table (mobile navigates to a full-screen detail route instead).
+  detailPane?: ReactNode;
 }
 
 // Mirrors backend/app/config.py's MIN_ALERT_SCORE: only 9 and 10 out of 10
 // setups are ever published as signals.
 const MIN_SCORE = 9;
-
-function relativeTime(iso: string): string {
-  const diffMs = Date.now() - new Date(iso + 'Z').getTime();
-  const mins = Math.round(diffMs / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
-}
+// The backend re-reads live exchange prices (and advances stages) at most
+// every 15 s, so polling faster than this gains nothing.
+const POLL_MS = 20_000;
+const WIDE_BREAKPOINT = 980;
 
 // useFocusEffect requires a NavigationContainer ancestor -- true on mobile
 // (this screen sits inside RootNavigator's Tab/Stack navigators there), but
@@ -117,75 +111,73 @@ function TabSwitcher({ tab, onChange, activeCount, doneCount }: { tab: Tab; onCh
   );
 }
 
-function SideFilterBar({ value, onChange }: { value: SideFilter; onChange: (v: SideFilter) => void }) {
+interface Filters {
+  tf: TfFilter;
+  side: SideFilter;
+  stage: StageFilter;
+}
+
+function FilterBar({ value, onChange, showStage }: { value: Filters; onChange: (f: Filters) => void; showStage: boolean }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   return (
-    <View style={styles.sideFilterRow}>
-      {([
-        { key: 'all' as SideFilter, label: 'ALL' },
-        { key: 'buy' as SideFilter, label: 'BUY' },
-        { key: 'sell' as SideFilter, label: 'SELL' },
-      ]).map((o) => {
-        const selected = o.key === value;
-        return (
-          <TouchableOpacity
-            key={o.key}
-            style={[styles.sideFilterButton, selected && styles.sideFilterButtonSelected]}
-            onPress={() => onChange(o.key)}
-            activeOpacity={0.7}
-          >
-            <Text style={[styles.sideFilterLabel, selected && styles.sideFilterLabelSelected]}>{o.label}</Text>
-          </TouchableOpacity>
-        );
-      })}
+    <View style={styles.filterRow}>
+      <Dropdown<TfFilter>
+        value={value.tf}
+        onChange={(tf) => onChange({ ...value, tf })}
+        options={[
+          { value: 'all', label: 'All timeframes' },
+          { value: '1H', label: '1H' },
+          { value: '4H', label: '4H' },
+          { value: '1D', label: '1D' },
+        ]}
+      />
+      {/* Only one exchange is scanned today; shown so the filter set is complete. */}
+      <Dropdown<'bybit'> value="bybit" onChange={() => {}} options={[{ value: 'bybit', label: 'Bybit' }]} disabled />
+      <Dropdown<SideFilter>
+        value={value.side}
+        onChange={(side) => onChange({ ...value, side })}
+        options={[
+          { value: 'all', label: 'Buy & Sell' },
+          { value: 'buy', label: 'Buy' },
+          { value: 'sell', label: 'Sell' },
+        ]}
+      />
+      {showStage && (
+        <Dropdown<StageFilter>
+          value={value.stage}
+          onChange={(stage) => onChange({ ...value, stage })}
+          options={[
+            { value: 'all', label: 'All stages' },
+            { value: 'near', label: STAGE_LABEL.near },
+            { value: 'in_zone', label: STAGE_LABEL.in_zone },
+            { value: 'at_entry', label: STAGE_LABEL.at_entry },
+          ]}
+        />
+      )}
     </View>
   );
 }
 
-function ActiveCard({ item, onPress, selected }: { item: SignalListItem; onPress: () => void; selected?: boolean }) {
+// Footer strip: when live prices/stages were last pulled from the exchange.
+function LiveBar({ rows, error }: { rows: SignalListItem[]; error: string | null }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const pct = unrealizedPct(item.side, item.entry, item.last_price);
+  const [, force] = useState(0);
+  useInterval(() => force((n) => n + 1), 5_000);
+  const latest = rows.reduce<string | null>(
+    (acc, r) => (r.last_checked_at && (!acc || r.last_checked_at > acc) ? r.last_checked_at : acc),
+    null,
+  );
+  const ok = !error;
   return (
-    <TouchableOpacity
-      style={[styles.card, (item.phase === 'at_entry' || selected) && styles.cardHighlighted, selected && styles.cardSelected]}
-      activeOpacity={0.8}
-      onPress={onPress}
-    >
-      <View style={styles.cardTopRow}>
-        <View style={{ flex: 1 }}>
-          <View style={styles.cardTitleRow}>
-            <Text style={styles.cardSymbol}>{item.symbol}</Text>
-            <Text style={styles.cardTf}>{item.timeframe}</Text>
-          </View>
-          <View style={styles.cardChipRow}>
-            <PhaseChip kind={item.side} />
-            <PhaseChip kind={item.phase} />
-            {item.taken && <PhaseChip kind="taken" />}
-            <Text style={styles.cardRr}>R:R {item.rr}</Text>
-          </View>
-        </View>
-        <ScoreBadge score={item.score} />
-      </View>
-
-      <PositionGauge
-        variant="compact"
-        sl={item.sl}
-        entry={item.entry}
-        tp1={item.tp1}
-        tp2={item.tp2}
-        tp3={item.tp3}
-        currentPrice={item.last_price}
-      />
-
-      <View style={styles.cardFooter}>
-        <Text style={styles.cardFooterMeta}>{item.exchange} · {relativeTime(item.created_at)}</Text>
-        <Text style={[styles.cardFooterDelta, pct != null && pct >= 0 && styles.cardFooterDeltaAccent]}>
-          {pct != null ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '—'}
-        </Text>
-      </View>
-    </TouchableOpacity>
+    <View style={styles.liveBar}>
+      <View style={[styles.liveDot, { backgroundColor: ok ? colors.success : colors.danger }]} />
+      <Text style={styles.liveText}>
+        {ok ? 'Live' : 'Connection problem'} · Bybit USDT perpetuals
+        {latest ? ` · prices updated ${relativeTime(latest)}` : ''} · stages advance near zone → in zone → at fib entry
+      </Text>
+    </View>
   );
 }
 
@@ -255,16 +247,20 @@ function ClosedRow({ item, onPress, selected }: { item: ClosedLogEntry; onPress:
   );
 }
 
-export default function SignalFeedScreen({ onSelectSignal, selectedSignalId, rightPane }: Props) {
+export default function SignalFeedScreen({ onSelectSignal, selectedSignalId, detailPane }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [tab, setTab] = useState<Tab>('active');
-  const [sideFilter, setSideFilter] = useState<SideFilter>('all');
-  const side = sideFilter === 'all' ? undefined : sideFilter;
-  const { data: activeData, loading, error, refetch } = useSignals({ active: true, minScore: MIN_SCORE, side });
-  const { data: doneData, refetch: refetchDone } = useSignals({ active: false, minScore: MIN_SCORE, side });
-  const { data: perf, refetch: refetchPerf } = usePerformance();
-  const closedLog = (perf?.closed_log ?? []).filter((e) => !side || e.side === side);
+  const [filters, setFilters] = useState<Filters>({ tf: 'all', side: 'all', stage: 'all' });
+  const { width } = useWindowDimensions();
+  const wide = width >= WIDE_BREAKPOINT;
+  const side = filters.side === 'all' ? undefined : filters.side;
+  const { data: activeData, loading, error, refetch, poll } = useSignals({ active: true, minScore: MIN_SCORE, side });
+  const { data: doneData, refetch: refetchDone, poll: pollDone } = useSignals({ active: false, minScore: MIN_SCORE, side });
+  const { data: perf, refetch: refetchPerf, poll: pollPerf } = usePerformance();
+  const closedLog = (perf?.closed_log ?? []).filter(
+    (e) => (!side || e.side === side) && (filters.tf === 'all' || e.timeframe === filters.tf),
+  );
 
   useRefreshOnFocus(() => {
     refetch();
@@ -272,24 +268,40 @@ export default function SignalFeedScreen({ onSelectSignal, selectedSignalId, rig
     refetchPerf();
   });
 
+  // Keep stages and prices moving without a manual refresh; each read makes
+  // the backend re-check live exchange prices (throttled server-side).
+  useInterval(() => {
+    poll();
+    pollDone();
+    pollPerf();
+  }, POLL_MS);
+
+  const activeRows = (activeData ?? []).filter(
+    (s) => (filters.tf === 'all' || s.timeframe === filters.tf) && (filters.stage === 'all' || s.phase === filters.stage),
+  );
   const activeCount = activeData?.length ?? 0;
   const doneCount = doneData?.length ?? 0;
+  const emptyText = activeCount === 0
+    ? 'No active signals yet. The scanner checks every 5 minutes.'
+    : 'No signals match these filters.';
 
   const list = tab === 'active' ? (
-    <FlatList
-      style={styles.list}
-      contentContainerStyle={styles.listContent}
-      data={activeData ?? []}
-      keyExtractor={(item) => String(item.id)}
-      renderItem={({ item }) => (
-        <ActiveCard item={item} selected={item.id === selectedSignalId} onPress={() => onSelectSignal(item.id)} />
-      )}
-      ItemSeparatorComponent={() => <View style={{ height: spacing.sm }} />}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={refetch} tintColor={colors.accent} colors={[colors.accent]} />}
-      ListEmptyComponent={
-        !loading ? <Text style={styles.empty}>No active signals yet. The scanner checks periodically.</Text> : null
-      }
-    />
+    wide ? (
+      <SignalsTable rows={activeRows} onSelect={onSelectSignal} selectedId={selectedSignalId} empty={emptyText} />
+    ) : (
+      <FlatList
+        style={styles.list}
+        contentContainerStyle={styles.listContent}
+        data={activeRows}
+        keyExtractor={(item) => String(item.id)}
+        renderItem={({ item }) => (
+          <SignalCard s={item} selected={item.id === selectedSignalId} onPress={() => onSelectSignal(item.id)} />
+        )}
+        ItemSeparatorComponent={() => <View style={{ height: spacing.sm }} />}
+        refreshControl={<RefreshControl refreshing={loading} onRefresh={refetch} tintColor={colors.accent} colors={[colors.accent]} />}
+        ListEmptyComponent={!loading ? <Text style={styles.empty}>{emptyText}</Text> : null}
+      />
+    )
   ) : (
     <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
       <DoneSummary />
@@ -309,18 +321,18 @@ export default function SignalFeedScreen({ onSelectSignal, selectedSignalId, rig
     <View style={styles.container}>
       <Header activeCount={activeCount} />
       <TabSwitcher tab={tab} onChange={setTab} activeCount={activeCount} doneCount={doneCount} />
-      <SideFilterBar value={sideFilter} onChange={setSideFilter} />
+      <FilterBar value={filters} onChange={setFilters} showStage={tab === 'active'} />
 
       {error && <Text style={styles.error}>{error}</Text>}
 
-      {rightPane ? (
-        <View style={styles.splitRow}>
-          <View style={styles.splitListPane}>{list}</View>
-          <View style={styles.splitDetailPane}>{rightPane}</View>
-        </View>
-      ) : (
-        list
-      )}
+      <View style={styles.body}>
+        {list}
+        {detailPane && (
+          <View style={[styles.drawer, { width: wide ? Math.min(500, width * 0.42) : '100%' }]}>{detailPane}</View>
+        )}
+      </View>
+
+      <LiveBar rows={activeData ?? []} error={error} />
     </View>
   );
 }
@@ -331,9 +343,44 @@ function createStyles(colors: Colors) {
     list: { flex: 1 },
     listContent: { padding: spacing.md },
 
-    splitRow: { flex: 1, flexDirection: 'row' },
-    splitListPane: { width: 380, borderRightWidth: 1, borderRightColor: colors.border },
-    splitDetailPane: { flex: 1 },
+    body: { flex: 1, position: 'relative' },
+    drawer: {
+      position: 'absolute',
+      top: 0,
+      right: 0,
+      bottom: 0,
+      borderLeftWidth: 1,
+      borderLeftColor: colors.border,
+      backgroundColor: colors.background,
+      shadowColor: '#000',
+      shadowOpacity: 0.4,
+      shadowRadius: 24,
+      elevation: 12,
+    },
+
+    filterRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 10,
+      backgroundColor: colors.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+    },
+
+    liveBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 6,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      backgroundColor: colors.headerBg,
+    },
+    liveDot: { width: 7, height: 7, borderRadius: 4 },
+    liveText: { flex: 1, fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textTertiary },
 
     header: { backgroundColor: colors.headerBg, borderBottomWidth: 1, borderBottomColor: colors.border, paddingTop: spacing.md },
     headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: spacing.md },
@@ -364,51 +411,6 @@ function createStyles(colors: Colors) {
     tabCountSelected: { backgroundColor: colors.accent },
     tabCountText: { fontFamily: fonts.monoBold, fontSize: 9, color: colors.textTertiary },
     tabCountTextSelected: { color: colors.background },
-
-    sideFilterRow: {
-      flexDirection: 'row', gap: 6, paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
-      backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border,
-    },
-    sideFilterButton: {
-      paddingHorizontal: 12, paddingVertical: 4, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border,
-    },
-    sideFilterButtonSelected: { borderColor: colors.accent, backgroundColor: withAlpha(colors.accent, 0.12) },
-    sideFilterLabel: { fontFamily: fonts.monoBold, fontSize: 10, letterSpacing: 1, color: colors.textQuaternary },
-    sideFilterLabelSelected: { color: colors.accent },
-
-    card: {
-      borderWidth: 1,
-      borderColor: colors.border,
-      borderRadius: radius.md,
-      backgroundColor: colors.surface,
-      padding: 13,
-    },
-    cardHighlighted: {
-      borderColor: withAlpha(colors.accent, 0.42),
-      backgroundColor: colors.surfaceElevated,
-    },
-    cardSelected: {
-      borderColor: colors.accent,
-      borderWidth: 2,
-    },
-    cardTopRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-    cardTitleRow: { flexDirection: 'row', alignItems: 'baseline', gap: 7 },
-    cardSymbol: { fontFamily: fonts.monoBold, fontSize: 16, color: colors.textPrimary, letterSpacing: -0.3 },
-    cardTf: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textQuaternary },
-    cardChipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 5 },
-    cardRr: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textQuaternary },
-    cardFooter: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginTop: 9,
-      paddingTop: 9,
-      borderTopWidth: 1,
-      borderTopColor: withAlpha(colors.border, 0.7),
-    },
-    cardFooterMeta: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textTertiary },
-    cardFooterDelta: { fontFamily: fonts.monoBold, fontSize: 12, color: colors.textQuaternary },
-    cardFooterDeltaAccent: { color: colors.accent },
 
     error: { color: colors.danger, padding: spacing.md },
     empty: { textAlign: 'center', color: colors.textSecondary, paddingVertical: spacing.xl },

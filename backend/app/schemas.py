@@ -30,12 +30,13 @@ class SignalListItem(BaseModel):
     tp3: float
     zone_low: float
     zone_high: float
-
-
-class SignalDetail(SignalListItem):
     at_entry: bool
     in_zone: bool
     distance_pct: float
+    last_checked_at: Optional[datetime] = None
+
+
+class SignalDetail(SignalListItem):
 
     risk: float
     trend: int
@@ -54,7 +55,6 @@ class SignalDetail(SignalListItem):
     notified: bool
     taken_at: Optional[datetime] = None
     closed_at: Optional[datetime] = None
-    last_checked_at: Optional[datetime] = None
 
     @classmethod
     def from_signal(cls, s: Signal) -> "SignalDetail":

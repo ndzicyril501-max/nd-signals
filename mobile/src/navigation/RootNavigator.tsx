@@ -28,7 +28,7 @@ export type RootStackParamList = SignalsStackParamList;
 const Stack = createNativeStackNavigator<SignalsStackParamList>();
 const Tab = createBottomTabNavigator<RootTabParamList>();
 
-// SignalFeedScreen takes onSelectSignal/selectedSignalId/rightPane now
+// SignalFeedScreen takes onSelectSignal/selectedSignalId/detailPane now
 // (shared with the web split-view -- see src/web/SignalsSplitView.tsx)
 // instead of a `navigation` prop directly; this is the thin adapter that
 // wires it back into a real stack push for the mobile route.

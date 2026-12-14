@@ -7,6 +7,7 @@ from sqlmodel import Session, select
 from app.auth import require_api_key
 from app.db import get_session
 from app.models import Signal
+from app.position_tracker import refresh_if_stale
 from app.schemas import OutcomeUpdate, SignalDetail, SignalListItem, TakenUpdate
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
@@ -20,7 +21,10 @@ def list_signals(limit: int = Query(default=50, le=200),
                   taken: Optional[bool] = None,
                   session: Session = Depends(get_session)):
     """`active=true` -> open signals; `active=false` -> settled ones.
-    `side` filters Buy/Sell, `taken` filters on the user's taken flag."""
+    `side` filters Buy/Sell, `taken` filters on the user's taken flag.
+    Live prices/stages of active signals are refreshed first (throttled)."""
+    if active is not False:
+        refresh_if_stale(session)
     stmt = select(Signal).order_by(Signal.created_at.desc())
     if min_score is not None:
         stmt = stmt.where(Signal.score >= min_score)
@@ -44,6 +48,7 @@ def _get_or_404(session: Session, signal_id: int) -> Signal:
 
 @router.get("/signals/{signal_id}", response_model=SignalDetail)
 def get_signal(signal_id: int, session: Session = Depends(get_session)):
+    refresh_if_stale(session)
     return SignalDetail.from_signal(_get_or_404(session, signal_id))
 
 
