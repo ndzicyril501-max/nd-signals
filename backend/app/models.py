@@ -5,15 +5,20 @@ from sqlmodel import SQLModel, Field
 
 
 class Signal(SQLModel, table=True):
-    """One alert-worthy setup. Carries every field the old Telegram
-    format_alert() rendered, so the mobile detail screen can reproduce it."""
+    """One published setup (spec section 9). Exactly one row per setup:
+    side + pair + timeframe + zone, captured in `setup_key`. Entry, SL, TPs
+    and zone are frozen at publish time; only the stage moves (forward)."""
 
     id: Optional[int] = Field(default=None, primary_key=True)
+    setup_key: str = Field(unique=True, index=True)   # "sell:BTCUSDT:4H:<zoneLow>:<zoneHigh>"
+    side: str = Field(index=True)                     # "sell" | "buy"
     symbol: str = Field(index=True)
+    exchange: str
     timeframe: str
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    stage_updated_at: datetime = Field(default_factory=datetime.utcnow)
 
-    # Status at the moment this signal was recorded
+    # Stage -- the only part that changes after publishing (forward only)
     phase: str                       # "near" | "in_zone" | "at_entry"
     at_entry: bool
     in_zone: bool
@@ -21,61 +26,45 @@ class Signal(SQLModel, table=True):
 
     score: int
     rr: float
-    rr_zone_low: float
     risk: float
-    risk_zone_low: float
+    trend: int
 
     price_at_scan: float
     entry: float
     entry_method: str
     zone_low: float
     zone_high: float
-    leg_low: float
-    leg_high: float
     sl: float
     tp1: float
     tp2: float
     tp3: float
-    swing_low: float
 
-    fib_ob_levels_json: str          # {ratio: price}
-    fib_leg_levels_json: str
+    fib_levels_json: str             # {ratio: price}
     flags_json: str                  # {"price at zone (+2)": true, ...}
 
-    gainer_pct24h: float
-    gainer_vol24h: float
-    gainer_funding_rate: float
-    gainer_move24h: float
-    gainer_source: str
+    # 24h ticker context at publish time
+    pct24h: float
+    vol24h: float
+    funding_rate: float
+    move24h: float
+    label: str                       # "impulsive_move" | "top_gainer" | "top_loser"
 
     notified: bool = False
 
-    # Tracks the trade after the alert fires -- "active" until price closes
-    # the position one way or another. Refreshed every scan by comparing the
-    # current price against this row's own sl/tp3 (see app/position_tracker.py).
-    status: str = Field(default="active", index=True)   # "active" | "hit_sl" | "hit_tp3"
+    # Outcome. "active" until settled; then hit_tp1 | hit_tp2 | hit_tp3 | hit_sl.
+    # outcome_by = "auto" when the tracker saw price cross SL/TP3, "user"
+    # when the user recorded the outcome themselves.
+    status: str = Field(default="active", index=True)
+    outcome_by: Optional[str] = None
     closed_at: Optional[datetime] = None
     closed_price: Optional[float] = None
 
-    # Updated every scan pass (whether or not the trade closes) so the app
-    # can show a real live-price marker on the position rail instead of a
-    # decorative one -- see app/position_tracker.py.
+    # User trade management (spec section 10)
+    taken: bool = Field(default=False, index=True)
+    taken_at: Optional[datetime] = None
+
     last_price: Optional[float] = None
     last_checked_at: Optional[datetime] = None
-
-
-class SignalState(SQLModel, table=True):
-    """Direct replacement for scanner_state.json -- dedup/phase tracking per
-    symbol:timeframe so each escalation (near -> in_zone -> at_entry) alerts
-    exactly once."""
-
-    key: str = Field(primary_key=True)   # f"{symbol}:{timeframe}"
-    zone_low: float
-    zone_high: float
-    phase: str
-    alerted_entry: float
-    last_alert_ts: datetime = Field(default_factory=datetime.utcnow)
-    last_signal_id: Optional[int] = Field(default=None, foreign_key="signal.id")
 
 
 class ScanRun(SQLModel, table=True):

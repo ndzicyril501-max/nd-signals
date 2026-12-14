@@ -16,14 +16,13 @@ interface PositionGaugeProps extends Levels {
   variant: 'compact' | 'detailed';
 }
 
-// All these setups are SHORTS: sl is the highest price, tp3 the lowest.
-// Percent-along-the-gauge is measured from sl (0%, left) to tp3 (100%,
-// right), so a price closer to tp3 always reads further right regardless
-// of the symbol's actual price scale.
+// Percent-along-the-gauge runs from sl (0%, left) to tp3 (100%, right) for
+// either side: on a Sell sl is above tp3, on a Buy below it, and the signed
+// range handles both -- a price closer to tp3 always reads further right.
 export function pct(levels: Levels, value: number): number {
-  const range = levels.sl - levels.tp3;
-  if (range <= 0) return 50;
-  return Math.min(100, Math.max(0, ((levels.sl - value) / range) * 100));
+  const range = levels.tp3 - levels.sl;
+  if (range === 0) return 50;
+  return Math.min(100, Math.max(0, ((value - levels.sl) / range) * 100));
 }
 
 // The bar itself is always a saturated red->purple gradient regardless of

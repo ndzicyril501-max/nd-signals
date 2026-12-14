@@ -3,7 +3,7 @@ import { FlatList, Platform, RefreshControl, ScrollView, StyleSheet, Text, Touch
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSignals, useStatsSummary, usePerformance } from '../api/hooks';
-import { SignalListItem } from '../types/signal';
+import { Side, SignalListItem, unrealizedPct } from '../types/signal';
 import { ClosedLogEntry } from '../types/stats';
 import ScoreBadge from '../components/ScoreBadge';
 import PhaseChip from '../components/PhaseChip';
@@ -13,6 +13,7 @@ import ScanCountdown from '../components/ScanCountdown';
 import { Colors, fonts, radius, spacing, useTheme, withAlpha } from '../theme';
 
 type Tab = 'active' | 'done';
+type SideFilter = 'all' | Side;
 
 interface Props {
   onSelectSignal: (signalId: number) => void;
@@ -25,10 +26,9 @@ interface Props {
   rightPane?: ReactNode;
 }
 
-// Only 10/10 setups are surfaced -- see backend/app/config.py's
-// MIN_ALERT_SCORE, which gates alerting itself; this is the mobile-side
-// mirror of that intent, not just a display filter.
-const MIN_SCORE = 10;
+// Mirrors backend/app/config.py's MIN_ALERT_SCORE: only 9 and 10 out of 10
+// setups are ever published as signals.
+const MIN_SCORE = 9;
 
 function relativeTime(iso: string): string {
   const diffMs = Date.now() - new Date(iso + 'Z').getTime();
@@ -38,11 +38,6 @@ function relativeTime(iso: string): string {
   const hours = Math.round(mins / 60);
   if (hours < 24) return `${hours}h ago`;
   return `${Math.round(hours / 24)}d ago`;
-}
-
-function unrealizedPct(entry: number, lastPrice: number | null): number | null {
-  if (lastPrice == null) return null;
-  return ((entry - lastPrice) / entry) * 100; // short: price falling from entry is favorable
 }
 
 // useFocusEffect requires a NavigationContainer ancestor -- true on mobile
@@ -75,7 +70,7 @@ function Header({ activeCount }: { activeCount: number }) {
         </View>
         <View style={styles.headerTitleBlock}>
           <Text style={styles.headerTitle} numberOfLines={1} adjustsFontSizeToFit>NDGROUP TRADING DESK</Text>
-          <Text style={styles.headerSubtitle}>SMC SHORT SCANNER</Text>
+          <Text style={styles.headerSubtitle}>SMC SWING ORDER BLOCKS · BUY & SELL</Text>
         </View>
         <ScanCountdown />
       </View>
@@ -122,10 +117,36 @@ function TabSwitcher({ tab, onChange, activeCount, doneCount }: { tab: Tab; onCh
   );
 }
 
+function SideFilterBar({ value, onChange }: { value: SideFilter; onChange: (v: SideFilter) => void }) {
+  const { colors } = useTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
+  return (
+    <View style={styles.sideFilterRow}>
+      {([
+        { key: 'all' as SideFilter, label: 'ALL' },
+        { key: 'buy' as SideFilter, label: 'BUY' },
+        { key: 'sell' as SideFilter, label: 'SELL' },
+      ]).map((o) => {
+        const selected = o.key === value;
+        return (
+          <TouchableOpacity
+            key={o.key}
+            style={[styles.sideFilterButton, selected && styles.sideFilterButtonSelected]}
+            onPress={() => onChange(o.key)}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.sideFilterLabel, selected && styles.sideFilterLabelSelected]}>{o.label}</Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
+
 function ActiveCard({ item, onPress, selected }: { item: SignalListItem; onPress: () => void; selected?: boolean }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const pct = unrealizedPct(item.entry, item.last_price);
+  const pct = unrealizedPct(item.side, item.entry, item.last_price);
   return (
     <TouchableOpacity
       style={[styles.card, (item.phase === 'at_entry' || selected) && styles.cardHighlighted, selected && styles.cardSelected]}
@@ -139,8 +160,9 @@ function ActiveCard({ item, onPress, selected }: { item: SignalListItem; onPress
             <Text style={styles.cardTf}>{item.timeframe}</Text>
           </View>
           <View style={styles.cardChipRow}>
-            <PhaseChip kind="short" />
+            <PhaseChip kind={item.side} />
             <PhaseChip kind={item.phase} />
+            {item.taken && <PhaseChip kind="taken" />}
             <Text style={styles.cardRr}>R:R {item.rr}</Text>
           </View>
         </View>
@@ -158,7 +180,7 @@ function ActiveCard({ item, onPress, selected }: { item: SignalListItem; onPress
       />
 
       <View style={styles.cardFooter}>
-        <Text style={styles.cardFooterMeta}>{relativeTime(item.created_at)}</Text>
+        <Text style={styles.cardFooterMeta}>{item.exchange} · {relativeTime(item.created_at)}</Text>
         <Text style={[styles.cardFooterDelta, pct != null && pct >= 0 && styles.cardFooterDeltaAccent]}>
           {pct != null ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '—'}
         </Text>
@@ -212,19 +234,22 @@ function DoneSummary() {
 function ClosedRow({ item, onPress, selected }: { item: ClosedLogEntry; onPress: () => void; selected?: boolean }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const color = item.outcome === 'TARGET' ? colors.accent : colors.danger;
+  const color = item.outcome === 'SL' ? colors.danger : colors.accent;
   return (
     <TouchableOpacity style={[styles.closedRow, selected && styles.closedRowSelected]} activeOpacity={0.7} onPress={onPress}>
       <View style={[styles.closedBar, { backgroundColor: color }]} />
       <View style={{ flex: 1 }}>
-        <Text style={styles.closedSymbol}>{item.symbol}</Text>
+        <Text style={styles.closedSymbol}>
+          {item.symbol} <Text style={{ color: item.side === 'buy' ? colors.accent : colors.danger }}>{item.side === 'buy' ? 'BUY' : 'SELL'}</Text>
+          {item.taken ? <Text style={styles.closedTaken}> · TAKEN</Text> : null}
+        </Text>
         <Text style={styles.closedMeta}>
           {item.timeframe} · CLOSED {item.closed_price} · {relativeTime(item.closed_at)}
         </Text>
       </View>
       <View style={{ alignItems: 'flex-end' }}>
         <Text style={[styles.closedR, { color }]}>{item.r >= 0 ? '+' : ''}{item.r}R</Text>
-        <Text style={styles.closedOutcome}>{item.outcome}</Text>
+        <Text style={styles.closedOutcome}>{item.outcome === 'SL' ? 'STOPPED' : `${item.outcome} HIT`}{item.outcome_by === 'user' ? ' · MANUAL' : ''}</Text>
       </View>
     </TouchableOpacity>
   );
@@ -234,9 +259,12 @@ export default function SignalFeedScreen({ onSelectSignal, selectedSignalId, rig
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [tab, setTab] = useState<Tab>('active');
-  const { data: activeData, loading, error, refetch } = useSignals({ active: true, minScore: MIN_SCORE });
-  const { data: doneData, refetch: refetchDone } = useSignals({ active: false, minScore: MIN_SCORE });
+  const [sideFilter, setSideFilter] = useState<SideFilter>('all');
+  const side = sideFilter === 'all' ? undefined : sideFilter;
+  const { data: activeData, loading, error, refetch } = useSignals({ active: true, minScore: MIN_SCORE, side });
+  const { data: doneData, refetch: refetchDone } = useSignals({ active: false, minScore: MIN_SCORE, side });
   const { data: perf, refetch: refetchPerf } = usePerformance();
+  const closedLog = (perf?.closed_log ?? []).filter((e) => !side || e.side === side);
 
   useRefreshOnFocus(() => {
     refetch();
@@ -265,15 +293,15 @@ export default function SignalFeedScreen({ onSelectSignal, selectedSignalId, rig
   ) : (
     <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
       <DoneSummary />
-      {perf && perf.closed_log.length > 0 && (
+      {closedLog.length > 0 && (
         <View style={styles.closedLogCard}>
           <Text style={[styles.sectionKicker, { marginBottom: spacing.sm }]}>CLOSED LOG</Text>
-          {perf.closed_log.map((item) => (
+          {closedLog.map((item) => (
             <ClosedRow key={item.id} item={item} selected={item.id === selectedSignalId} onPress={() => onSelectSignal(item.id)} />
           ))}
         </View>
       )}
-      {(!perf || perf.closed_log.length === 0) && <Text style={styles.empty}>No closed trades yet.</Text>}
+      {closedLog.length === 0 && <Text style={styles.empty}>No closed trades yet.</Text>}
     </ScrollView>
   );
 
@@ -281,6 +309,7 @@ export default function SignalFeedScreen({ onSelectSignal, selectedSignalId, rig
     <View style={styles.container}>
       <Header activeCount={activeCount} />
       <TabSwitcher tab={tab} onChange={setTab} activeCount={activeCount} doneCount={doneCount} />
+      <SideFilterBar value={sideFilter} onChange={setSideFilter} />
 
       {error && <Text style={styles.error}>{error}</Text>}
 
@@ -335,6 +364,17 @@ function createStyles(colors: Colors) {
     tabCountSelected: { backgroundColor: colors.accent },
     tabCountText: { fontFamily: fonts.monoBold, fontSize: 9, color: colors.textTertiary },
     tabCountTextSelected: { color: colors.background },
+
+    sideFilterRow: {
+      flexDirection: 'row', gap: 6, paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
+      backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border,
+    },
+    sideFilterButton: {
+      paddingHorizontal: 12, paddingVertical: 4, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border,
+    },
+    sideFilterButtonSelected: { borderColor: colors.accent, backgroundColor: withAlpha(colors.accent, 0.12) },
+    sideFilterLabel: { fontFamily: fonts.monoBold, fontSize: 10, letterSpacing: 1, color: colors.textQuaternary },
+    sideFilterLabelSelected: { color: colors.accent },
 
     card: {
       borderWidth: 1,
@@ -417,6 +457,7 @@ function createStyles(colors: Colors) {
     closedSymbol: { fontFamily: fonts.monoBold, fontSize: 12.5, color: colors.textPrimary },
     closedMeta: { fontFamily: fonts.monoRegular, fontSize: 9.5, letterSpacing: 0.5, color: colors.textQuaternary, marginTop: 2 },
     closedR: { fontFamily: fonts.monoBold, fontSize: 12.5 },
+    closedTaken: { fontFamily: fonts.monoRegular, fontSize: 9.5, color: colors.textTertiary },
     closedOutcome: { fontFamily: fonts.monoRegular, fontSize: 9, letterSpacing: 1, color: colors.textQuaternary, marginTop: 2 },
   });
 }

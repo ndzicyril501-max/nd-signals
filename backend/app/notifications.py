@@ -17,27 +17,33 @@ if VAPID_PRIVATE_KEY_PEM:
     _vapid = Vapid.from_pem(VAPID_PRIVATE_KEY_PEM.encode())
 
 
-def _title_for(signal: Signal) -> str:
-    phase_label = "AT ENTRY" if signal.at_entry else "IN ZONE" if signal.in_zone else "NEAR ZONE"
-    return f"ND Signals — {phase_label}"
+_STAGE_LABEL = {"at_entry": "AT FIB ENTRY", "in_zone": "IN ZONE", "near": "NEAR ZONE"}
+
+
+def _title_for(signal: Signal, is_update: bool) -> str:
+    side = "BUY" if signal.side == "buy" else "SELL"
+    prefix = "Update" if is_update else "New"
+    return f"{prefix}: {side} {signal.symbol} {signal.timeframe} — {_STAGE_LABEL[signal.phase]}"
 
 
 def _body_for(signal: Signal) -> str:
-    status = ("price is at the fib entry" if signal.at_entry else
-              "price is inside the entry zone" if signal.in_zone else
-              f"{signal.distance_pct:.1f}% below the zone, waiting for the retrace")
-    return (f"{signal.symbol} {signal.timeframe} · score {signal.score}/10 · {status}. "
-            f"R:R {signal.rr}, SL {signal.sl:g}.")
+    if signal.at_entry:
+        where = "price is at the fib entry"
+    elif signal.in_zone:
+        where = "price is inside the order block"
+    else:
+        where = f"{signal.distance_pct:.1f}% from the zone"
+    return (f"{signal.exchange} · score {signal.score}/10 · {where}. "
+            f"Entry {signal.entry:g}, SL {signal.sl:g}, TP3 {signal.tp3:g}, R:R {signal.rr}.")
 
 
-def send_expo_push(session: Session, signal: Signal) -> bool:
+def send_expo_push(session: Session, signal: Signal, is_update: bool = False) -> bool:
     """POSTs to Expo's push API for every registered device. Expo relays to
     APNs/FCM itself, so this backend never touches Firebase/Apple credentials
     directly. Returns True if Expo accepted the message for at least one
     device (or if there are no devices registered yet -- that's not a send
     failure, just nobody to notify). Returns False only on an actual
-    request/transport failure, which the caller uses to avoid muting the
-    signal in SignalState."""
+    request/transport failure (recorded on the signal as notified=False)."""
     tokens = session.exec(select(DeviceToken)).all()
     if not tokens:
         print(f"  (no registered devices -- signal {signal.id} recorded but not pushed)")
@@ -45,7 +51,7 @@ def send_expo_push(session: Session, signal: Signal) -> bool:
 
     messages = [{
         "to": t.expo_push_token,
-        "title": _title_for(signal),
+        "title": _title_for(signal, is_update),
         "body": _body_for(signal),
         "data": {"signal_id": signal.id},
         "sound": "default",
@@ -66,7 +72,7 @@ def send_expo_push(session: Session, signal: Signal) -> bool:
         return False
 
 
-def send_web_push(session: Session, signal: Signal) -> bool:
+def send_web_push(session: Session, signal: Signal, is_update: bool = False) -> bool:
     """Delivers to every registered browser (desktop PWA) via Web Push --
     entirely separate from send_expo_push above, since expo-notifications
     does not support the web platform at all. No VAPID keys configured yet
@@ -82,7 +88,7 @@ def send_web_push(session: Session, signal: Signal) -> bool:
         return True
 
     payload = json.dumps({
-        "title": _title_for(signal),
+        "title": _title_for(signal, is_update),
         "body": _body_for(signal),
         "signal_id": signal.id,
     })

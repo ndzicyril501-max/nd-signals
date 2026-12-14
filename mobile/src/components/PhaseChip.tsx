@@ -2,16 +2,20 @@ import { useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Colors, fonts, useTheme, withAlpha } from '../theme';
 
-export type ChipKind = 'near' | 'in_zone' | 'at_entry' | 'target_hit' | 'stopped_out' | 'short';
+export type ChipKind = 'near' | 'in_zone' | 'at_entry' | 'tp1' | 'tp2' | 'tp3' | 'sl' | 'sell' | 'buy' | 'taken';
 
 function kindStyle(colors: Colors): Record<ChipKind, { label: string; color: string; bg: string; border?: string }> {
   return {
     near: { label: 'NEAR ZONE', color: colors.textTertiary, bg: withAlpha(colors.textTertiary, 0.12) },
     in_zone: { label: 'IN ZONE', color: colors.iconGray, bg: withAlpha(colors.iconGray, 0.10) },
-    at_entry: { label: 'AT ENTRY', color: colors.accent, bg: withAlpha(colors.accent, 0.14) },
-    target_hit: { label: 'TARGET HIT', color: colors.accent, bg: withAlpha(colors.accent, 0.14), border: withAlpha(colors.accent, 0.4) },
-    stopped_out: { label: 'STOPPED OUT', color: colors.danger, bg: withAlpha(colors.danger, 0.14), border: withAlpha(colors.danger, 0.4) },
-    short: { label: 'SHORT', color: colors.danger, bg: 'transparent', border: withAlpha(colors.danger, 0.45) },
+    at_entry: { label: 'AT FIB ENTRY', color: colors.accent, bg: withAlpha(colors.accent, 0.14) },
+    tp1: { label: 'TP1 HIT', color: colors.accent, bg: withAlpha(colors.accent, 0.14), border: withAlpha(colors.accent, 0.4) },
+    tp2: { label: 'TP2 HIT', color: colors.accent, bg: withAlpha(colors.accent, 0.14), border: withAlpha(colors.accent, 0.4) },
+    tp3: { label: 'TP3 HIT', color: colors.accent, bg: withAlpha(colors.accent, 0.14), border: withAlpha(colors.accent, 0.4) },
+    sl: { label: 'STOPPED OUT', color: colors.danger, bg: withAlpha(colors.danger, 0.14), border: withAlpha(colors.danger, 0.4) },
+    sell: { label: 'SELL', color: colors.danger, bg: 'transparent', border: withAlpha(colors.danger, 0.45) },
+    buy: { label: 'BUY', color: colors.accent, bg: 'transparent', border: withAlpha(colors.accent, 0.45) },
+    taken: { label: 'TAKEN', color: colors.textPrimary, bg: withAlpha(colors.textPrimary, 0.1) },
   };
 }
 

@@ -1,7 +1,8 @@
 # SMC Scanner — Mobile App
 
-Backend (`backend/`, FastAPI + SQLite) runs the SMC short scanner and pushes signals to
-the mobile app (`mobile/`, Expo/React Native, **Android only**). This is the fully free,
+Backend (`backend/`, FastAPI + SQLite) runs the SMC swing order block scanner (Sell + mirrored
+Buy, USDT perpetuals on Bybit, 1H/4H/1D; see `backend/app/scanner/smc.py` and the settings in
+`backend/app/config.py`) and pushes signals to the mobile app (`mobile/`, Expo/React Native, **Android only**). This is the fully free,
 no-credit-card route: Android instead of Android+iOS (avoids the $99/yr Apple Developer
 account), and Render.com's free web service tier instead of a paid or card-gated cloud VM.
 
@@ -82,11 +83,12 @@ keep the free instance awake.
 1. Sign up at cron-job.org (free, no card).
 2. Create a new cron job: URL `https://<your-service-name>.onrender.com/internal/run-scan-now`,
    method `POST`, header `X-API-Key: <the same value you set in Render>`, schedule
-   **every 10 minutes**.
+   **every 5 minutes**.
 
-   10 minutes, not 15 — Render's free tier sleeps after ~15 minutes with zero requests, so
-   this keeps it from ever going idle. If a ping is ever missed for a full 15+ minute gap,
-   the instance sleeps and wakes fresh on the next ping.
+   5 minutes because the strategy recomputes its scan universe from the 24h tickers every
+   5 minutes (a full scan of both sides × 1H/4H/1D takes well under a minute). It also keeps
+   Render's free tier (which sleeps after ~15 idle minutes) awake. Overlapping pings are
+   skipped, never run twice.
 
    **Important tradeoff to know**: Render's free tier disk is ephemeral. If the instance
    ever does fully sleep/restart (a missed cron ping, a redeploy, Render maintenance), the

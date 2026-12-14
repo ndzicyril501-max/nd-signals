@@ -1,14 +1,22 @@
-export type SignalStatus = 'active' | 'hit_sl' | 'hit_tp3';
+export type SignalStatus = 'active' | 'hit_tp1' | 'hit_tp2' | 'hit_tp3' | 'hit_sl';
+export type Side = 'buy' | 'sell';
+export type Stage = 'near' | 'in_zone' | 'at_entry';
+export type Outcome = 'tp1' | 'tp2' | 'tp3' | 'sl';
 
 export interface SignalListItem {
   id: number;
+  side: Side;
   symbol: string;
+  exchange: string;
   timeframe: string;
   score: number;
   rr: number;
-  phase: 'near' | 'in_zone' | 'at_entry';
+  phase: Stage;
   created_at: string;
+  stage_updated_at: string;
   status: SignalStatus;
+  outcome_by: 'auto' | 'user' | null;
+  taken: boolean;
   closed_price: number | null;
   last_price: number | null;
   entry: number;
@@ -16,52 +24,38 @@ export interface SignalListItem {
   tp1: number;
   tp2: number;
   tp3: number;
+  zone_low: number;
+  zone_high: number;
 }
 
-export interface SignalDetail {
-  id: number;
-  symbol: string;
-  timeframe: string;
-  created_at: string;
-
-  phase: 'near' | 'in_zone' | 'at_entry';
+export interface SignalDetail extends SignalListItem {
   at_entry: boolean;
   in_zone: boolean;
   distance_pct: number;
 
-  score: number;
-  rr: number;
-  rr_zone_low: number;
   risk: number;
-  risk_zone_low: number;
-
+  trend: number;
   price_at_scan: number;
-  entry: number;
   entry_method: string;
-  zone_low: number;
-  zone_high: number;
-  leg_low: number;
-  leg_high: number;
-  sl: number;
-  tp1: number;
-  tp2: number;
-  tp3: number;
-  swing_low: number;
 
-  fib_ob_levels: Record<string, number>;
-  fib_leg_levels: Record<string, number>;
+  fib_levels: Record<string, number>;
   flags: Record<string, boolean>;
 
-  gainer_pct24h: number;
-  gainer_vol24h: number;
-  gainer_funding_rate: number;
-  gainer_move24h: number;
-  gainer_source: string;
+  pct24h: number;
+  vol24h: number;
+  funding_rate: number;
+  move24h: number;
+  label: 'impulsive_move' | 'top_gainer' | 'top_loser' | string;
 
   notified: boolean;
-  status: SignalStatus;
+  taken_at: string | null;
   closed_at: string | null;
-  closed_price: number | null;
-  last_price: number | null;
   last_checked_at: string | null;
+}
+
+// Favorable move from entry, as a %, for either side.
+export function unrealizedPct(side: Side, entry: number, lastPrice: number | null): number | null {
+  if (lastPrice == null) return null;
+  const raw = ((lastPrice - entry) / entry) * 100;
+  return side === 'buy' ? raw : -raw;
 }

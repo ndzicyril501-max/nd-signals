@@ -1,5 +1,5 @@
-import { useId, useMemo } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useId, useMemo, useState } from 'react';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Svg, { Defs, LinearGradient, Line, Polygon, Polyline, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePerformance } from '../api/hooks';
@@ -71,17 +71,60 @@ function ScoreBar({ score, n, winPct }: { score: number; n: number; winPct: numb
   );
 }
 
+function Breakdown({ head, rows }: { head: string; rows: { key: string; n: number; win_pct: number; net_r: number }[] }) {
+  const { colors } = useTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
+  return (
+    <View style={[styles.card, { padding: 0, overflow: 'hidden' }]}>
+      <View style={styles.tfHeaderRow}>
+        <Text style={[styles.tfHeaderCell, { flex: 1 }]}>{head}</Text>
+        <Text style={[styles.tfHeaderCell, styles.tfColN]}>N</Text>
+        <Text style={[styles.tfHeaderCell, styles.tfColWin]}>WIN%</Text>
+        <Text style={[styles.tfHeaderCell, styles.tfColNet]}>NET R</Text>
+      </View>
+      {rows.length === 0 ? (
+        <Text style={[styles.emptyText, { padding: spacing.md }]}>No closed trades yet.</Text>
+      ) : (
+        rows.map((t) => (
+          <View key={t.key} style={styles.tfRow}>
+            <Text style={[styles.tfCell, styles.tfCellTf, { flex: 1 }]}>{t.key}</Text>
+            <Text style={[styles.tfCell, styles.tfColN]}>{t.n}</Text>
+            <Text style={[styles.tfCell, styles.tfColWin]}>{t.win_pct.toFixed(0)}%</Text>
+            <Text style={[styles.tfCell, styles.tfColNet, { color: t.net_r >= 0 ? colors.accent : colors.danger }]}>
+              {t.net_r >= 0 ? '+' : ''}{t.net_r.toFixed(1)}
+            </Text>
+          </View>
+        ))
+      )}
+    </View>
+  );
+}
+
 export default function PerformanceScreen() {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const { data: perf, loading } = usePerformance();
+  const [takenOnly, setTakenOnly] = useState(false);
+  const { data: perf, loading } = usePerformance(takenOnly);
   const insets = useSafeAreaInsets();
 
   return (
     <View style={styles.container}>
       <View style={[styles.header, { paddingTop: insets.top + 14 }]}>
-        <Text style={styles.headerTitle}>PERFORMANCE</Text>
-        <Text style={styles.headerSubtitle}>ND DESK · ALL-TIME</Text>
+        <View style={styles.headerRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.headerTitle}>PERFORMANCE</Text>
+            <Text style={styles.headerSubtitle}>
+              ND DESK · ALL-TIME · {takenOnly ? 'TAKEN TRADES ONLY' : 'ALL SIGNALS'}
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={[styles.toggle, takenOnly && styles.toggleOn]}
+            onPress={() => setTakenOnly((v) => !v)}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.toggleText, takenOnly && styles.toggleTextOn]}>TAKEN ONLY</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <ScrollView style={styles.body} contentContainerStyle={styles.content}>
@@ -114,29 +157,22 @@ export default function PerformanceScreen() {
               )}
             </View>
 
-            <Text style={styles.sectionTitle}>BY TIMEFRAME</Text>
-            <View style={[styles.card, { padding: 0, overflow: 'hidden' }]}>
-              <View style={styles.tfHeaderRow}>
-                <Text style={[styles.tfHeaderCell, { flex: 1 }]}>TF</Text>
-                <Text style={[styles.tfHeaderCell, styles.tfColN]}>N</Text>
-                <Text style={[styles.tfHeaderCell, styles.tfColWin]}>WIN%</Text>
-                <Text style={[styles.tfHeaderCell, styles.tfColNet]}>NET R</Text>
-              </View>
-              {perf.by_timeframe.length === 0 ? (
-                <Text style={[styles.emptyText, { padding: spacing.md }]}>No closed trades yet.</Text>
-              ) : (
-                perf.by_timeframe.map((t) => (
-                  <View key={t.timeframe} style={styles.tfRow}>
-                    <Text style={[styles.tfCell, styles.tfCellTf, { flex: 1 }]}>{t.timeframe}</Text>
-                    <Text style={[styles.tfCell, styles.tfColN]}>{t.n}</Text>
-                    <Text style={[styles.tfCell, styles.tfColWin]}>{t.win_pct.toFixed(0)}%</Text>
-                    <Text style={[styles.tfCell, styles.tfColNet, { color: t.net_r >= 0 ? colors.accent : colors.danger }]}>
-                      {t.net_r >= 0 ? '+' : ''}{t.net_r.toFixed(1)}
-                    </Text>
-                  </View>
-                ))
-              )}
+            <Text style={styles.sectionTitle}>OUTCOMES</Text>
+            <View style={styles.statsRow}>
+              <StatCard value={String(perf.outcome_counts.tp1)} label="TP1" accent />
+              <StatCard value={String(perf.outcome_counts.tp2)} label="TP2" accent />
+              <StatCard value={String(perf.outcome_counts.tp3)} label="TP3" accent />
+              <StatCard value={String(perf.outcome_counts.sl)} label="SL" />
             </View>
+
+            <Text style={styles.sectionTitle}>BY SIDE</Text>
+            <Breakdown
+              head="SIDE"
+              rows={perf.by_side.map((r) => ({ key: r.side === 'buy' ? 'BUY' : 'SELL', ...r }))}
+            />
+
+            <Text style={styles.sectionTitle}>BY TIMEFRAME</Text>
+            <Breakdown head="TF" rows={perf.by_timeframe.map((r) => ({ key: r.timeframe, ...r }))} />
           </>
         )}
       </ScrollView>
@@ -151,6 +187,11 @@ function createStyles(colors: Colors) {
       paddingHorizontal: spacing.md, paddingTop: 14, paddingBottom: 12,
       borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.headerBg,
     },
+    headerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    toggle: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border },
+    toggleOn: { borderColor: colors.accent, backgroundColor: withAlpha(colors.accent, 0.12) },
+    toggleText: { fontFamily: fonts.monoBold, fontSize: 9.5, letterSpacing: 1, color: colors.textQuaternary },
+    toggleTextOn: { color: colors.accent },
     headerTitle: { fontFamily: fonts.sansSemiBold, fontSize: 13, letterSpacing: 2, color: colors.textPrimary },
     headerSubtitle: { fontFamily: fonts.monoRegular, fontSize: 9, letterSpacing: 1.5, color: colors.textQuaternary, marginTop: 2 },
 

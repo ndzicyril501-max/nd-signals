@@ -8,9 +8,9 @@ from app.config import CORS_ORIGINS
 from app.db import init_db
 from app.routers import devices, signals, stats
 from app.scan_loop import run_once
-from app.scanner.bybit import get_all_candidates, get_all_tickers
+from app.scanner.bybit import get_all_tickers, get_universe
 
-app = FastAPI(title="SMC Scanner API")
+app = FastAPI(title="SMC Swing Order Block Scanner API")
 
 # Only the web/PWA build needs this -- the mobile app isn't a browser and was
 # never subject to CORS. Auth is via the X-API-Key header (not cookies), so
@@ -69,9 +69,11 @@ def debug_bybit():
         return result
 
     try:
-        candidates = get_all_candidates()
-        result["candidates_count"] = len(candidates)
-        result["sample_candidates"] = [c["symbol"] for c in candidates[:5]]
+        universe = get_universe(max_age_sec=0)
+        result["sell_universe_count"] = len(universe["sell"])
+        result["buy_universe_count"] = len(universe["buy"])
+        result["sample_sell"] = [c["symbol"] for c in universe["sell"][:5]]
+        result["sample_buy"] = [c["symbol"] for c in universe["buy"][:5]]
     except Exception as e:
         result["candidates_error"] = f"{type(e).__name__}: {e}"
     return result

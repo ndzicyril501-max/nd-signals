@@ -7,54 +7,42 @@ from app.scanner.bybit import get_all_tickers
 
 
 def refresh_open_signals(session: Session) -> int:
-    """Closes out "active" signals once price has actually settled the trade.
+    """Updates the live price of every active signal and auto-closes the ones
+    price has settled, using the full (unfiltered) ticker list -- a trade must
+    keep being followed after its pair leaves the scan universe.
 
-    Signals only get scanned for a fresh setup while their symbol still
-    passes the "top gainer" upside filter (see get_all_candidates) -- but a
-    trade obviously needs following after that stops being true (e.g. price
-    turns over and drops, which is exactly what a working short looks like).
-    So this checks EVERY currently-active signal against the full unfiltered
-    ticker list, independent of whether the symbol is still a "candidate".
+    Sell: SL above entry, TP3 below. Buy: the mirror. If one price update is
+    past both (a gap), SL wins -- the conservative read. TP1/TP2 are not
+    auto-closed: partial exits are the user's call, recorded via the
+    outcome endpoint.
 
-    All these setups are SHORTS: SL sits above entry, TP3 sits below. Hitting
-    SL first means the trade lost; hitting TP3 first means it reached final
-    target and won. Whichever price crosses first wins -- if a single price
-    update happens to be past both (a big gap move), SL takes precedence
-    since that's the more conservative (already-invalidated) read.
-
-    Returns how many signals were closed out this pass.
+    Returns how many signals were closed this pass.
     """
     open_signals = session.exec(select(Signal).where(Signal.status == "active")).all()
     if not open_signals:
         return 0
 
-    tickers = get_all_tickers()
-    price_by_symbol = {t["symbol"]: float(t["lastPrice"]) for t in tickers if "lastPrice" in t}
+    price_by_symbol = {t["symbol"]: float(t["lastPrice"]) for t in get_all_tickers() if t.get("lastPrice")}
 
     closed = 0
     now = datetime.utcnow()
-    for signal in open_signals:
-        price = price_by_symbol.get(signal.symbol)
+    for s in open_signals:
+        price = price_by_symbol.get(s.symbol)
         if price is None:
-            continue  # symbol delisted or otherwise missing -- leave as active
+            continue
+        s.last_price = price
+        s.last_checked_at = now
 
-        # Recorded every pass regardless of outcome, so the app's position
-        # rail always has a real current price to place its live marker at.
-        signal.last_price = price
-        signal.last_checked_at = now
-
-        if price >= signal.sl:
-            signal.status = "hit_sl"
-            signal.closed_at = now
-            signal.closed_price = price
+        is_sell = s.side == "sell"
+        hit_sl = price >= s.sl if is_sell else price <= s.sl
+        hit_tp3 = price <= s.tp3 if is_sell else price >= s.tp3
+        if hit_sl or hit_tp3:
+            s.status = "hit_sl" if hit_sl else "hit_tp3"
+            s.outcome_by = "auto"
+            s.closed_at = now
+            s.closed_price = price
             closed += 1
-        elif price <= signal.tp3:
-            signal.status = "hit_tp3"
-            signal.closed_at = now
-            signal.closed_price = price
-            closed += 1
-
-        session.add(signal)
+        session.add(s)
 
     session.commit()
     return closed

@@ -1,35 +1,25 @@
-# ============ SMC LOGIC (ported from LuxAlgo's open-source Pine Script) ============
+# ============ SMC "SWING ORDER BLOCK" STRATEGY (Sell + mirrored Buy) ============
 #
-# The order block detection below is a line-by-line Python port of the "Swing
-# Order Blocks" logic from LuxAlgo's "Smart Money Concepts (SMC)" indicator,
-# open-source under CC BY-NC-SA 4.0:
+# Order block detection is a Python port of the "Swing Order Blocks" logic from
+# LuxAlgo's "Smart Money Concepts (SMC)" indicator, open-source under
+# CC BY-NC-SA 4.0 (non-commercial use only):
 # https://www.tradingview.com/script/CnB3fSph-Smart-Money-Concepts-SMC-LuxAlgo/
 #
-# It replicates: swings(length) [pivot detection], the swing BOS/CHoCH crossover
-# logic, ob_coord() [order block candle search filtered by 2x ATR volatility],
-# and order block mitigation (a zone is dropped once price closes back through it).
-#
-# WHY THIS FIXES THE FALSE-POSITIVE PROBLEM: the old custom logic used a short
-# 10-bar symmetric window and no requirement that a real structure break ever
-# happened -- it would call anything "premium zone + last red candle" a setup,
-# which fires constantly in choppy/sideways markets where there's no real
-# order flow to speak of. This version only creates a bearish order block AFTER
-# a confirmed bearish structure break (price closes below a confirmed swing
-# low that itself needed 50 bars of confirmation), and only accepts a candle
-# as the OB if its range is under 2x ATR(200) -- both of which choppy noise
-# routinely fails. Net effect: far fewer signals, but each one reflects an
-# actual, indicator-verifiable order block instead of a coincidental candle.
+# Spec sections referenced below (§3-§8) are from the strategy specification
+# this module implements. Every number lives in app/config.py.
 
 from app.config import (
-    ATR_PERIOD, OB_SWING_LENGTH, KLINE_LIMIT, SL_ATR_MULT, TP1_PCT, TP2_PCT,
-    ENTRY_MODE, OB_FIB_RATIO, LEG_OTE_RATIO, FIB_LEVELS, MIN_RR,
+    ATR_PERIOD, FIB_LEVELS, KLINE_LIMIT, OB_FIB_RATIO, OB_SWING_LENGTH,
+    SL_ATR_MULT, TP1_PCT, TP2_PCT,
 )
 from app.scanner.bybit import get_klines
 
 
+# ---------------------------------------------------------------- §4 ATR ----
+
 def compute_true_range(bars):
     n = len(bars)
-    tr = [None] * n
+    tr = [None] * n  # bar 0 has no TR
     for i in range(1, n):
         h, l, pc = bars[i]["high"], bars[i]["low"], bars[i - 1]["close"]
         tr[i] = max(h - l, abs(h - pc), abs(l - pc))
@@ -37,293 +27,252 @@ def compute_true_range(bars):
 
 
 def compute_atr_rma(bars, period=ATR_PERIOD):
-    """Wilder's RMA-smoothed ATR -- matches Pine Script's ta.atr(period) exactly
-    (a plain moving average would NOT match; Pine's ta.atr uses RMA smoothing)."""
+    """Wilder's RMA: ATR[period] = mean(TR[1..period]); then
+    ATR[i] = (ATR[i-1]*(period-1) + TR[i]) / period. Undefined before `period`."""
     n = len(bars)
     tr = compute_true_range(bars)
-    atr_vals = [None] * n
+    atr = [None] * n
     if n <= period:
-        return atr_vals
-    seed = sum(tr[1:period + 1]) / period
-    atr_vals[period] = seed
-    prev = seed
+        return atr
+    prev = sum(tr[1:period + 1]) / period
+    atr[period] = prev
     for i in range(period + 1, n):
         prev = (prev * (period - 1) + tr[i]) / period
-        atr_vals[i] = prev
-    return atr_vals
+        atr[i] = prev
+    return atr
 
+
+# --------------------------------------------------------------- §5 swings --
 
 def compute_swings(bars, length):
-    """Port of LuxAlgo's swings(len) function -- NOT a simple symmetric-window
-    pivot; it's a directional-change style detector: os flips to 0 (tracking a
-    top) when the high `length` bars ago exceeds the most recent `length`-bar
-    high, and flips to 1 (tracking a bottom) on the equivalent low breakout.
-    A swing point is confirmed (with `length` bars of lag) when os flips.
-    Returns (tops, btms) -- same length as bars, 0 where no swing confirmed,
-    otherwise the swing price.
-    """
+    """LuxAlgo swings(len). Returns (tops, btms): per bar, the swing price
+    confirmed AT that bar (belonging to bar i-length), else None."""
     n = len(bars)
-    tops = [0.0] * n
-    btms = [0.0] * n
+    tops = [None] * n
+    btms = [None] * n
     os_state = 0
-    for i in range(n):
-        if i < length:
-            continue
+    for i in range(length, n):
         window = bars[i - length + 1:i + 1]
         upper = max(b["high"] for b in window)
         lower = min(b["low"] for b in window)
-        h_len_ago = bars[i - length]["high"]
-        l_len_ago = bars[i - length]["low"]
+        h_ago = bars[i - length]["high"]
+        l_ago = bars[i - length]["low"]
 
-        prev_os = os_state
-        if h_len_ago > upper:
+        prev = os_state
+        if h_ago > upper:
             os_state = 0
-        elif l_len_ago < lower:
+        elif l_ago < lower:
             os_state = 1
-        else:
-            os_state = prev_os
 
-        if os_state == 0 and prev_os != 0:
-            tops[i] = h_len_ago
-        if os_state == 1 and prev_os != 1:
-            btms[i] = l_len_ago
+        if os_state == 0 and prev != 0:
+            tops[i] = h_ago
+        if os_state == 1 and prev != 1:
+            btms[i] = l_ago
     return tops, btms
 
 
-def _ob_coord_search(bars, atr_series, loc_idx, current_idx, use_max):
-    """Port of LuxAlgo's ob_coord(): among bars strictly between loc_idx and
-    current_idx, find the extreme candle (highest high if use_max else lowest
-    low) whose range is under 2x that bar's ATR(200) -- LuxAlgo's filter for
-    excluding overly volatile candles from order block candidacy. Scans newest
-    to oldest, matching the original loop order (and its tie-break behavior).
-    Returns {"top","bottom","idx"} or None if nothing in range passes the filter.
-    """
+# --------------------------------------------- §6 structure + order blocks --
+
+def _ob_search(bars, atr, loc_idx, current_idx, use_max):
+    """Bars i-1 down to loc_idx+1, newest first, skipping bars with no ATR or
+    with range >= 2*ATR. Picks the highest high (use_max) or lowest low; on
+    ties the OLDER bar wins (>= / <= while walking backwards in time)."""
     best_val = None
     best_idx = None
-    for i in range(current_idx - 1, loc_idx, -1):
-        thr = atr_series[i]
-        if thr is None:
+    for j in range(current_idx - 1, loc_idx, -1):
+        a = atr[j]
+        if a is None:
             continue
-        if (bars[i]["high"] - bars[i]["low"]) >= thr * 2:
-            continue  # too volatile to be a valid OB candle
-        val = bars[i]["high"] if use_max else bars[i]["low"]
+        if (bars[j]["high"] - bars[j]["low"]) >= 2 * a:
+            continue
+        val = bars[j]["high"] if use_max else bars[j]["low"]
         if best_val is None or (use_max and val >= best_val) or (not use_max and val <= best_val):
             best_val = val
-            best_idx = i
+            best_idx = j
     if best_idx is None:
         return None
     return {"top": bars[best_idx]["high"], "bottom": bars[best_idx]["low"], "idx": best_idx}
 
 
-def luxalgo_swing_structure_and_obs(bars, length=OB_SWING_LENGTH, atr_period=ATR_PERIOD):
-    """Replay LuxAlgo's swing-structure + order-block state machine bar by bar.
-    Returns the state after the last bar: current trend, last confirmed swing
-    high/low, and the lists of currently ACTIVE (unmitigated) bullish/bearish
-    swing order blocks, most recent first (matches LuxAlgo's array.unshift).
-    """
-    n = len(bars)
-    atr_series = compute_atr_rma(bars, atr_period)
+def structure_and_obs(bars, atr, length=OB_SWING_LENGTH):
+    """Replay §6 bar by bar over CLOSED candles. Returns trend, last swing
+    high/low and the active (unmitigated) OB lists, newest first."""
     tops, btms = compute_swings(bars, length)
 
-    top_y = btm_y = None
-    top_x = btm_x = None
-    top_cross = True
-    btm_cross = True
+    top_y = top_x = btm_y = btm_x = None
+    top_cross = btm_cross = True
     trend = 0
+    bull_obs, bear_obs = [], []
 
-    bull_obs = []
-    bear_obs = []
-    prev_close = None
+    for i in range(len(bars)):
+        c = bars[i]["close"]
+        pc = bars[i - 1]["close"] if i > 0 else None
 
-    for i in range(n):
-        close = bars[i]["close"]
+        if tops[i] is not None:
+            top_y, top_x, top_cross = tops[i], i - length, True
+        if btms[i] is not None:
+            btm_y, btm_x, btm_cross = btms[i], i - length, True
 
-        if tops[i]:
-            top_cross = True
-            top_y, top_x = tops[i], i - length
-        if btms[i]:
-            btm_cross = True
-            btm_y, btm_x = btms[i], i - length
-
-        # Bullish swing break: close crosses above the last confirmed swing high
-        if (top_y is not None and top_cross and prev_close is not None
-                and prev_close <= top_y < close):
-            ob = _ob_coord_search(bars, atr_series, top_x, i, use_max=False)
+        if top_y is not None and top_cross and pc is not None and pc <= top_y < c:
+            ob = _ob_search(bars, atr, top_x, i, use_max=False)
             if ob:
-                bull_obs.insert(0, {"top": ob["top"], "bottom": ob["bottom"], "created_idx": ob["idx"]})
+                bull_obs.insert(0, ob)
             top_cross = False
             trend = 1
 
-        # Bearish swing break: close crosses below the last confirmed swing low
-        if (btm_y is not None and btm_cross and prev_close is not None
-                and prev_close >= btm_y > close):
-            ob = _ob_coord_search(bars, atr_series, btm_x, i, use_max=True)
+        if btm_y is not None and btm_cross and pc is not None and pc >= btm_y > c:
+            ob = _ob_search(bars, atr, btm_x, i, use_max=True)
             if ob:
-                bear_obs.insert(0, {"top": ob["top"], "bottom": ob["bottom"], "created_idx": ob["idx"]})
+                bear_obs.insert(0, ob)
             btm_cross = False
             trend = -1
 
-        # Mitigation: drop OBs price has already closed back through
-        bull_obs = [b for b in bull_obs if close >= b["bottom"]]
-        bear_obs = [b for b in bear_obs if close <= b["top"]]
-
-        prev_close = close
+        bull_obs = [b for b in bull_obs if c >= b["bottom"]]
+        bear_obs = [b for b in bear_obs if c <= b["top"]]
 
     return {"trend": trend, "top_y": top_y, "btm_y": btm_y,
             "bull_obs": bull_obs, "bear_obs": bear_obs}
 
 
-def fib_entry(ob_bottom, ob_top, leg_low, leg_high, mode=ENTRY_MODE):
-    """Collapse the order-block RANGE into ONE entry price using a fib ratio.
+# -------------------------------------------------------- §7 / §8 setups ----
 
-    Two anchorings are possible and they are NOT interchangeable:
+def _fib_ladder(zone_low, zone_high, side):
+    """Display-only ladder inside the OB, measured from the edge price reaches
+    first: bottom->top for a Sell (rally into a bearish OB), top->bottom for a
+    Buy (drop into a bullish OB). 0.5 is the entry either way."""
+    h = zone_high - zone_low
+    if side == "sell":
+        return {str(r): round(zone_low + h * r, 8) for r in FIB_LEVELS}
+    return {str(r): round(zone_high - h * r, 8) for r in FIB_LEVELS}
 
-    "ob_mean_threshold" (default) -- fib measured across the OB candle itself,
-        0.0 = OB bottom, 1.0 = OB top. 0.5 is ICT's mean threshold. Price
-        rallying into a bearish OB touches the bottom first, so a higher ratio
-        means a better sell price and a tighter stop, but fewer fills.
 
-    "leg_ote" -- the classic 0.62-0.79 optimal-trade-entry measured across the
-        whole impulse leg (swing low -> OB high). Worth knowing before you pick
-        it: whenever the leg is longer than roughly 3.4x the OB height, every
-        OTE level sits BELOW the OB entirely. You get filled earlier, at a
-        worse price for a short, with the stop still above the OB -- which is a
-        materially worse R:R than the mean threshold on the same setup. It is
-        offered because it is a real ICT entry, not because it is the better
-        one here.
-
-    Returns the entry plus the full ladder, so the alert can show the levels
-    you did not take.
-    """
-    ob_h = ob_top - ob_bottom
-    leg_h = leg_high - leg_low
-
-    ob_levels = {r: ob_bottom + ob_h * r for r in FIB_LEVELS}
-    leg_levels = {r: leg_low + leg_h * r for r in FIB_LEVELS} if leg_h > 0 else {}
-
-    if mode == "leg_ote" and leg_h > 0:
-        entry = leg_low + leg_h * LEG_OTE_RATIO
-        method = f"leg OTE {LEG_OTE_RATIO:.3f}"
+def _location(side, price, zone_low, zone_high, entry, at_entry_tol_pct):
+    """§9: in-zone, at-entry and distance-to-zone (0 inside the zone)."""
+    in_zone = zone_low <= price <= zone_high
+    at_entry = abs(entry - price) / price <= at_entry_tol_pct / 100
+    if in_zone:
+        dist = 0.0
+    elif side == "sell":
+        dist = ((zone_low - price) / price * 100) if price < zone_low else ((price - zone_high) / zone_high * 100)
     else:
-        entry = ob_bottom + ob_h * OB_FIB_RATIO
-        method = f"OB mean threshold {OB_FIB_RATIO:.3f}"
-
-    # Where the OB sits as a retracement of the leg -- tells you at a glance
-    # whether the two anchorings agree or are pointing at different prices.
-    ob_bottom_retr = ((ob_bottom - leg_low) / leg_h) if leg_h > 0 else None
-
-    return {
-        "entry": entry,
-        "method": method,
-        "ob_levels": ob_levels,
-        "leg_levels": leg_levels,
-        "ob_bottom_retracement": ob_bottom_retr,
-        "entry_inside_ob": ob_bottom <= entry <= ob_top,
-    }
+        dist = ((price - zone_high) / price * 100) if price > zone_high else ((zone_low - price) / zone_low * 100)
+    stage = "at_entry" if at_entry else ("in_zone" if in_zone else "near")
+    return in_zone, at_entry, dist, stage
 
 
-def analyze_symbol(symbol, interval="D", tf_label="1D"):
-    """Run the SMC short check on one symbol/timeframe using LuxAlgo's ported
-    swing order block algorithm. Returns a setup dict or None."""
-    all_bars = get_klines(symbol, interval=interval, limit=KLINE_LIMIT)
-    if len(all_bars) < ATR_PERIOD + 30:
-        return None  # not enough history for a reliable ATR(200) warmup
+def sell_setup(bars, atr, state, price, at_entry_tol_pct):
+    """§7. Returns a setup dict or {"valid": False, "reason": ...}."""
+    if not state["bear_obs"]:
+        return {"valid": False, "reason": "no_ob"}
+    ob = state["bear_obs"][0]
+    zl, zh = ob["bottom"], ob["top"]
+    if price > zh * 1.02:
+        return {"valid": False, "reason": "invalidated"}
 
-    # The last bar is the still-forming candle -- unreliable for structure;
-    # use it only as "current price", run all detection on CLOSED candles only.
-    current_price = all_bars[-1]["close"]
-    bars = all_bars[:-1]
+    a = atr[-1] if atr[-1] is not None else (zh - zl)
+    entry = zl + OB_FIB_RATIO * (zh - zl)
 
-    state = luxalgo_swing_structure_and_obs(bars)
-    bear_obs = state["bear_obs"]
-    if not bear_obs:
-        return {"symbol": symbol, "timeframe": tf_label, "valid": False,
-                "reason": "no active unmitigated bearish swing order block (LuxAlgo definition) -- "
-                          "either no confirmed bearish CHoCH/BOS yet, or the last one already broke"}
+    recent_high = max(zh, max(b["high"] for b in bars[ob["idx"]:]))
+    sl = recent_high + SL_ATR_MULT * a
+    if sl - entry <= 0:
+        return {"valid": False, "reason": "degenerate"}
 
-    ob = bear_obs[0]  # most recent unmitigated bearish OB
-    entry_low, entry_high = ob["bottom"], ob["top"]
+    target = state["btm_y"]
+    if target is None or target >= entry:
+        target = entry * 0.85
+    rng = entry - target
+    tp1 = entry - TP1_PCT * rng
+    tp2 = entry - TP2_PCT * rng
+    tp3 = target
+    rr = (entry - tp3) / (sl - entry)
 
-    # If price has already pushed well back through the zone, treat it as
-    # effectively invalidated even though the still-forming candle hasn't
-    # technically "closed" through it yet.
-    if current_price > entry_high * 1.02:
-        return {"symbol": symbol, "timeframe": tf_label, "valid": False,
-                "reason": "price has already pushed back through the bearish OB -- effectively mitigated"}
-
-    atr_series = compute_atr_rma(bars, ATR_PERIOD)
-    a = atr_series[-1] or (entry_high - entry_low)
-
-    # ---- Impulse leg: from the OB high down to the lowest low it produced ----
-    ob_idx = ob["created_idx"]
-    leg_high = entry_high
-    leg_low = min(b["low"] for b in bars[ob_idx:]) if ob_idx < len(bars) else entry_low
-
-    fib = fib_entry(entry_low, entry_high, leg_low, leg_high)
-    entry = fib["entry"]
-
-    # SL stays above the OB regardless of where the entry sits -- the zone is
-    # what is invalidated, not the fill price.
-    sl = entry_high + a * SL_ATR_MULT
-    risk = sl - entry
-    if risk <= 0:
-        return {"symbol": symbol, "timeframe": tf_label, "valid": False,
-                "reason": "entry above stop -- degenerate zone"}
-
-    swing_low_target = state["btm_y"]
-    if not swing_low_target or swing_low_target >= entry:
-        swing_low_target = entry * 0.85  # fallback if no clean lower target available
-
-    # Targets now measure from the SINGLE entry, not the old zone bottom.
-    rng = entry - swing_low_target
-    tp1 = entry - rng * TP1_PCT
-    tp2 = entry - rng * TP2_PCT
-    tp3 = swing_low_target
-    rr = (entry - tp3) / risk
-
-    # The zone is still the tradable range: a limit at the fib price is the
-    # target fill, but price touches zone_low FIRST. Quote both so the
-    # best-case and worst-case fills are visible before you size anything.
-    risk_edge = sl - entry_low
-    rr_edge = (entry_low - tp3) / risk_edge if risk_edge > 0 else 0.0
-
-    if MIN_RR > 0 and rr < MIN_RR:
-        return {"symbol": symbol, "timeframe": tf_label, "valid": False,
-                "reason": f"R:R {rr:.1f} below MIN_RR {MIN_RR}"}
-
-    # ---- Score (unchanged weights; now itemised so the alert can show WHY) ----
-    # Only six totals are reachable (5..10), and the first flag is worth 2, so
-    # requiring 9 makes that flag mandatory plus any two of the others.
     flags = {
-        "price at zone (+2)":  current_price >= entry_low * 0.98,
-        "tight OB (+1)":       (entry_high - entry_low) / entry_high < 0.08,
+        "price at zone (+2)": price >= zl * 0.98,
+        "tight OB (+1)": (zh - zl) / zh < 0.08,
         "room to target (+1)": rng / entry > 0.15,
-        "trend agrees (+1)":   state["trend"] == -1,
+        "trend agrees (+1)": state["trend"] == -1,
     }
-    score = 5 + (2 if flags["price at zone (+2)"] else 0) + sum(
-        1 for k, v in flags.items() if v and k != "price at zone (+2)")
+    return _finish("sell", bars, ob, zl, zh, entry, sl, tp1, tp2, tp3, rr, flags, price,
+                   state, at_entry_tol_pct)
 
+
+def buy_setup(bars, atr, state, price, at_entry_tol_pct):
+    """§8, the exact mirror of sell_setup."""
+    if not state["bull_obs"]:
+        return {"valid": False, "reason": "no_ob"}
+    ob = state["bull_obs"][0]
+    zl, zh = ob["bottom"], ob["top"]
+    if price < zl * 0.98:
+        return {"valid": False, "reason": "invalidated"}
+
+    a = atr[-1] if atr[-1] is not None else (zh - zl)
+    entry = zh - OB_FIB_RATIO * (zh - zl)
+
+    recent_low = min(zl, min(b["low"] for b in bars[ob["idx"]:]))
+    sl = recent_low - SL_ATR_MULT * a
+    if entry - sl <= 0:
+        return {"valid": False, "reason": "degenerate"}
+
+    target = state["top_y"]
+    if target is None or target <= entry:
+        target = entry * 1.15
+    rng = target - entry
+    tp1 = entry + TP1_PCT * rng
+    tp2 = entry + TP2_PCT * rng
+    tp3 = target
+    rr = (tp3 - entry) / (entry - sl)
+
+    flags = {
+        "price at zone (+2)": price <= zh * 1.02,
+        "tight OB (+1)": (zh - zl) / zl < 0.08,
+        "room to target (+1)": rng / entry > 0.15,
+        "trend agrees (+1)": state["trend"] == 1,
+    }
+    return _finish("buy", bars, ob, zl, zh, entry, sl, tp1, tp2, tp3, rr, flags, price,
+                   state, at_entry_tol_pct)
+
+
+def _finish(side, bars, ob, zl, zh, entry, sl, tp1, tp2, tp3, rr, flags, price, state,
+            at_entry_tol_pct):
+    score = 5 + sum((2 if k == "price at zone (+2)" else 1) for k, v in flags.items() if v)
+    in_zone, at_entry, dist, stage = _location(side, price, zl, zh, entry, at_entry_tol_pct)
     return {
-        "symbol": symbol,
-        "timeframe": tf_label,
         "valid": True,
-        "price": current_price,
+        "side": side,
+        "price": price,
         "entry": round(entry, 8),
-        "entry_method": fib["method"],
-        "fib": fib,
-        "zone_low": round(entry_low, 8),      # kept for tap detection + context
-        "zone_high": round(entry_high, 8),
-        "leg_low": round(leg_low, 8),
-        "leg_high": round(leg_high, 8),
+        "entry_method": f"OB mean threshold {OB_FIB_RATIO:.3f}",
+        "zone_low": round(zl, 8),
+        "zone_high": round(zh, 8),
+        "ob_time": bars[ob["idx"]]["time"],
         "sl": round(sl, 8),
-        "risk": round(risk, 8),
-        "rr": round(rr, 2),
-        "risk_zone_low": round(risk_edge, 8),   # fill at the first touch of the zone
-        "rr_zone_low": round(rr_edge, 2),
+        "risk": round(abs(sl - entry), 8),
         "tp1": round(tp1, 8),
         "tp2": round(tp2, 8),
         "tp3": round(tp3, 8),
+        "rr": round(rr, 2),
         "score": min(score, 10),
         "flags": flags,
-        "swing_low": swing_low_target,
+        "trend": state["trend"],
+        "fib_levels": _fib_ladder(zl, zh, side),
+        "in_zone": in_zone,
+        "at_entry": at_entry,
+        "distance_pct": dist,
+        "stage": stage,
     }
+
+
+def analyze_symbol(symbol, side, interval="D", at_entry_tol_pct=0.15):
+    """§3: fetch KLINE_LIMIT candles, skip if < ATR_PERIOD+30, use the forming
+    candle only as the current price, run all structure on closed candles.
+    Returns None when there is not enough history, else a setup dict."""
+    all_bars = get_klines(symbol, interval=interval, limit=KLINE_LIMIT)
+    if len(all_bars) < ATR_PERIOD + 30:
+        return None
+    price = all_bars[-1]["close"]
+    bars = all_bars[:-1]
+
+    atr = compute_atr_rma(bars, ATR_PERIOD)
+    state = structure_and_obs(bars, atr)
+    fn = sell_setup if side == "sell" else buy_setup
+    return fn(bars, atr, state, price, at_entry_tol_pct)

@@ -1,33 +1,31 @@
 import os
 
 BYBIT_BASE = "https://api.bybit.com"
+EXCHANGE = "Bybit"  # USDT-margined perpetual futures (Bybit "linear" category)
 
+# ---- Strategy settings (spec section 1) -- change only together with the spec ----
 MIN_24H_VOLUME_USD = 3_000_000
-IMPULSIVE_MOVE_PCT = 10
-SCAN_REQUEST_DELAY_SEC = 0.1
-
+IMPULSIVE_MOVE_PCT = 10          # label only, never a filter
 OB_SWING_LENGTH = 50
 ATR_PERIOD = 200
 KLINE_LIMIT = 300
-SL_ATR_MULT = 0.75  # a little further beyond the OB than before (was 0.5), to give the stop more room
-TP1_PCT = 0.30
-TP2_PCT = 0.60
-SCAN_INTERVAL_SEC = 15 * 60
-
-# Raised to 10 -- the user wants only perfect-score setups surfaced, not
-# just the top band. A 10 requires every scoring flag to hit, so alerts are
-# reserved for setups with no missing confluence at all.
-MIN_ALERT_SCORE = int(os.environ.get("MIN_ALERT_SCORE", "10"))
-
-ENTRY_MODE = "ob_mean_threshold"
+SL_ATR_MULT = 0.5
 OB_FIB_RATIO = 0.5
-LEG_OTE_RATIO = 0.705
-FIB_LEVELS = [0.5, 0.618, 0.705, 0.79]
-
-MIN_RR = 2.0  # only alert setups with at least a 2:1 R:R from the fib entry (reward >= 2x risk); 0 = off
-AT_ENTRY_TOL_PCT = 0.15
-TIMEFRAMES = [("D", "1D"), ("240", "4H")]
+FIB_LEVELS = [0.5, 0.618, 0.705, 0.79]   # display only
+TP1_PCT = 0.3
+TP2_PCT = 0.6
+MIN_ALERT_SCORE = 9
 NEAR_ENTRY_PCT = 5
+AT_ENTRY_TOL_PCT = 0.15
+
+# Bybit kline interval code -> display label. Each is scanned independently.
+TIMEFRAMES = [("60", "1H"), ("240", "4H"), ("D", "1D")]
+
+# ---- Operational (not strategy) ----
+UNIVERSE_REFRESH_SEC = 5 * 60    # universe is recomputed from 24h tickers every 5 min
+SCAN_INTERVAL_SEC = 5 * 60       # standalone loop cadence (the deployed app is cron-driven)
+SCAN_WORKERS = 4                 # parallel kline fetches per scan
+SCAN_REQUEST_DELAY_SEC = 0.05    # per-worker pause between kline requests
 
 DATABASE_PATH = os.environ.get("DATABASE_PATH", "scanner.db")
 API_KEY = os.environ.get("API_KEY", "")

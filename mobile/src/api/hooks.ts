@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { SignalQuery } from './client';
 import { fetchPerformance, fetchScanStatus, fetchSignalDetail, fetchSignals, fetchStatsSummary } from './client';
 import { SignalDetail, SignalListItem } from '../types/signal';
 import { Performance, ScanStatus, StatsSummary } from '../types/stats';
@@ -39,8 +40,8 @@ function useAsync<T>(fetcher: () => Promise<T>, deps: unknown[]): AsyncState<T> 
   return { data, loading, error, refetch };
 }
 
-export function useSignals(opts?: { minScore?: number; active?: boolean }): AsyncState<SignalListItem[]> {
-  return useAsync(() => fetchSignals(opts), [opts?.minScore, opts?.active]);
+export function useSignals(opts?: SignalQuery): AsyncState<SignalListItem[]> {
+  return useAsync(() => fetchSignals(opts), [opts?.minScore, opts?.active, opts?.side]);
 }
 
 export function useSignalDetail(id: number): AsyncState<SignalDetail> {
@@ -55,6 +56,6 @@ export function useScanStatus(): AsyncState<ScanStatus> {
   return useAsync(fetchScanStatus, []);
 }
 
-export function usePerformance(): AsyncState<Performance> {
-  return useAsync(fetchPerformance, []);
+export function usePerformance(takenOnly = false): AsyncState<Performance> {
+  return useAsync(() => fetchPerformance(takenOnly), [takenOnly]);
 }

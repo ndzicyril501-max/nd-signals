@@ -1,7 +1,9 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSignalDetail } from '../api/hooks';
+import { setSignalOutcome, setSignalTaken } from '../api/client';
+import { Outcome, SignalDetail } from '../types/signal';
 import PhaseChip from '../components/PhaseChip';
 import PositionGauge from '../components/PositionGauge';
 import { setSelectedSignalId } from '../state/navStore';
@@ -19,14 +21,93 @@ function tradingViewLink(symbol: string): string {
   return `https://www.tradingview.com/chart/?symbol=BYBIT:${symbol}.P`;
 }
 
-function statusText(s: {
-  status: string; closed_price: number | null; at_entry: boolean; in_zone: boolean; distance_pct: number;
-}): { text: string; tone: 'active' | 'win' | 'loss' } {
-  if (s.status === 'hit_tp3') return { text: `Target hit @ ${s.closed_price}`, tone: 'win' };
-  if (s.status === 'hit_sl') return { text: `Stopped out @ ${s.closed_price}`, tone: 'loss' };
-  if (s.at_entry) return { text: 'Price is AT the fib entry right now', tone: 'active' };
-  if (s.in_zone) return { text: 'Price is INSIDE the entry zone (fib level not tagged yet)', tone: 'active' };
-  return { text: `${s.distance_pct.toFixed(1)}% below the zone — waiting for the retrace up`, tone: 'active' };
+const LABELS: Record<string, string> = {
+  impulsive_move: 'Impulsive Move',
+  top_gainer: 'Top Gainer',
+  top_loser: 'Top Loser',
+};
+
+function statusText(s: SignalDetail): { text: string; tone: 'active' | 'win' | 'loss' } {
+  const by = s.outcome_by === 'user' ? ' (recorded by you)' : '';
+  if (s.status === 'hit_sl') return { text: `Stopped out @ ${s.closed_price}${by}`, tone: 'loss' };
+  if (s.status !== 'active') {
+    return { text: `${s.status.replace('hit_', '').toUpperCase()} hit @ ${s.closed_price}${by}`, tone: 'win' };
+  }
+  // Stage as of the last scan that saw this setup (stages only move forward).
+  if (s.at_entry) return { text: 'Stage: AT FIB ENTRY — price reached the 50% entry', tone: 'active' };
+  if (s.in_zone) return { text: 'Stage: IN ZONE — price is inside the order block', tone: 'active' };
+  const dir = s.side === 'sell' ? 'below the zone — waiting for the rally into it' : 'above the zone — waiting for the dip into it';
+  return { text: `Stage: NEAR ZONE — ${s.distance_pct.toFixed(1)}% ${dir}`, tone: 'active' };
+}
+
+function pctFrom(entry: number, level: number): string {
+  const p = ((level - entry) / entry) * 100;
+  return `${p >= 0 ? '+' : ''}${p.toFixed(2)}%`;
+}
+
+const OUTCOMES: { key: Outcome; label: string }[] = [
+  { key: 'tp1', label: 'TP1' },
+  { key: 'tp2', label: 'TP2' },
+  { key: 'tp3', label: 'TP3' },
+  { key: 'sl', label: 'SL' },
+];
+
+function TradeManagement({ s, onChanged }: { s: SignalDetail; onChanged: () => void }) {
+  const { colors } = useTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const current = s.status === 'active' ? null : (s.status.replace('hit_', '') as Outcome);
+
+  const run = (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setErr(null);
+    fn()
+      .then(onChanged)
+      .catch((e) => setErr(String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <View style={styles.card}>
+      <TouchableOpacity
+        style={[styles.takenButton, s.taken && styles.takenButtonOn]}
+        disabled={busy}
+        onPress={() => run(() => setSignalTaken(s.id, !s.taken))}
+        activeOpacity={0.7}
+      >
+        <Text style={[styles.takenButtonText, s.taken && styles.takenButtonTextOn]}>
+          {s.taken ? '✓ TAKEN — tap to unmark' : 'MARK AS TAKEN'}
+        </Text>
+      </TouchableOpacity>
+
+      <Text style={styles.mgmtLabel}>RECORD OUTCOME</Text>
+      <View style={styles.outcomeRow}>
+        {OUTCOMES.map((o) => {
+          const selected = current === o.key;
+          const tint = o.key === 'sl' ? colors.danger : colors.accent;
+          return (
+            <TouchableOpacity
+              key={o.key}
+              disabled={busy}
+              style={[styles.outcomeButton, { borderColor: selected ? tint : colors.border }, selected && { backgroundColor: withAlpha(tint, 0.15) }]}
+              onPress={() => run(() => setSignalOutcome(s.id, o.key))}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.outcomeButtonText, { color: selected ? tint : colors.textSecondary }]}>{o.label}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      {current && (
+        <TouchableOpacity disabled={busy} onPress={() => run(() => setSignalOutcome(s.id, null))}>
+          <Text style={styles.reopenText}>Clear outcome and re-open</Text>
+        </TouchableOpacity>
+      )}
+      {busy && <ActivityIndicator color={colors.accent} style={{ marginTop: 8 }} />}
+      {err && <Text style={[styles.error, { marginTop: 8 }]}>{err}</Text>}
+    </View>
+  );
 }
 
 // The scanner bakes the point value into the flag's own name, e.g.
@@ -62,7 +143,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export default function SignalDetailContent({ signalId, onBack }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const { data: s, loading, error } = useSignalDetail(signalId);
+  const { data: s, loading, error, refetch } = useSignalDetail(signalId);
   const insets = useSafeAreaInsets();
   const notFound = error != null && /\b404\b/.test(error);
 
@@ -89,10 +170,12 @@ export default function SignalDetailContent({ signalId, onBack }: Props) {
             <View style={{ flex: 1 }}>
               <View style={styles.headerTitleRow}>
                 <Text style={styles.headerSymbol}>{s.symbol}</Text>
-                <PhaseChip kind="short" />
+                <PhaseChip kind={s.side} />
+                <PhaseChip kind={s.phase} />
+                {s.taken && <PhaseChip kind="taken" />}
               </View>
               <Text style={styles.headerMeta}>
-                {s.timeframe} · {s.gainer_source === 'top_gainer' ? 'Top Gainer' : 'Impulsive Move'} · #{s.id}
+                {s.exchange} · {s.timeframe} · {LABELS[s.label] ?? s.label} · #{s.id}
               </Text>
             </View>
             <View style={{ alignItems: 'flex-end' }}>
@@ -103,7 +186,7 @@ export default function SignalDetailContent({ signalId, onBack }: Props) {
         )}
       </View>
 
-      {loading && (
+      {loading && !s && (
         <View style={styles.centered}>
           <ActivityIndicator color={colors.accent} />
         </View>
@@ -146,15 +229,29 @@ export default function SignalDetailContent({ signalId, onBack }: Props) {
 
           <Section title="TRADE PLAN">
             <View style={styles.card}>
-              <Row label="Entry Zone" value={`${s.zone_low} – ${s.zone_high}`} />
-              <Row label="Fib Entry" value={`${s.entry} (${s.entry_method})`} />
-              <Row label="Stop Loss" value={`${s.sl} (${(((s.sl - s.entry) / s.entry) * 100).toFixed(2)}% from entry)`} />
-              <Row label="R:R at fib entry" value={`${s.rr}:1 (risk ${s.risk})`} />
-              <Row label="R:R at zone edge" value={`${s.rr_zone_low}:1 (risk ${s.risk_zone_low})`} />
-              <Row label="24h Gain" value={`+${s.gainer_pct24h.toFixed(1)}%`} />
-              <Row label="24h Volume" value={`$${s.gainer_vol24h.toLocaleString()}`} />
-              <Row label="Funding" value={`${(s.gainer_funding_rate * 100).toFixed(4)}%`} />
-              <Row label="Price at scan" value={s.price_at_scan} />
+              <Row label="Side" value={s.side === 'buy' ? 'BUY (long)' : 'SELL (short)'} />
+              <Row label="Zone (OB)" value={`${s.zone_low} – ${s.zone_high}`} />
+              <Row label="Entry" value={`${s.entry} (${s.entry_method})`} />
+              <Row label="Stop Loss" value={`${s.sl} (${pctFrom(s.entry, s.sl)})`} />
+              <Row label="TP1" value={`${s.tp1} (${pctFrom(s.entry, s.tp1)})`} />
+              <Row label="TP2" value={`${s.tp2} (${pctFrom(s.entry, s.tp2)})`} />
+              <Row label="TP3" value={`${s.tp3} (${pctFrom(s.entry, s.tp3)})`} />
+              <Row label="R:R (to TP3)" value={`${s.rr}:1 (risk ${s.risk})`} />
+            </View>
+          </Section>
+
+          <Section title="TRADE MANAGEMENT">
+            <TradeManagement s={s} onChanged={refetch} />
+          </Section>
+
+          <Section title="MARKET CONTEXT">
+            <View style={styles.card}>
+              <Row label="24h Change" value={`${s.pct24h >= 0 ? '+' : ''}${s.pct24h.toFixed(1)}%`} />
+              <Row label="24h Range" value={`${s.move24h.toFixed(1)}%`} />
+              <Row label="24h Volume" value={`$${Math.round(s.vol24h).toLocaleString()}`} />
+              <Row label="Funding" value={`${(s.funding_rate * 100).toFixed(4)}%`} />
+              <Row label="Trend" value={s.trend === 1 ? 'Bullish' : s.trend === -1 ? 'Bearish' : 'None yet'} />
+              <Row label="Price at publish" value={s.price_at_scan} />
             </View>
           </Section>
 
@@ -175,9 +272,9 @@ export default function SignalDetailContent({ signalId, onBack }: Props) {
             </View>
           </Section>
 
-          <Section title="FIB LADDER — OB">
+          <Section title="FIB LADDER — INSIDE THE OB">
             <View style={styles.card}>
-              {Object.entries(s.fib_ob_levels)
+              {Object.entries(s.fib_levels)
                 .sort((a, b) => Number(a[0]) - Number(b[0]))
                 .map(([ratio, price]) => (
                   <View key={ratio} style={styles.fibRow}>
@@ -263,6 +360,19 @@ function createStyles(colors: Colors) {
     fibTrack: { flex: 1, height: 2, backgroundColor: colors.border, overflow: 'hidden' },
     fibFill: { height: '100%', backgroundColor: withAlpha(colors.accent, 0.35) },
     fibPrice: { fontFamily: fonts.monoRegular, fontSize: 11.5, color: colors.textPrimary },
+
+    takenButton: {
+      borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm,
+      paddingVertical: 10, alignItems: 'center', marginVertical: 6,
+    },
+    takenButtonOn: { borderColor: colors.accent, backgroundColor: withAlpha(colors.accent, 0.12) },
+    takenButtonText: { fontFamily: fonts.monoBold, fontSize: 11, letterSpacing: 1, color: colors.textSecondary },
+    takenButtonTextOn: { color: colors.accent },
+    mgmtLabel: { fontFamily: fonts.monoRegular, fontSize: 9.5, letterSpacing: 1.5, color: colors.textQuaternary, marginTop: 10, marginBottom: 6 },
+    outcomeRow: { flexDirection: 'row', gap: 6 },
+    outcomeButton: { flex: 1, borderWidth: 1, borderRadius: radius.sm, paddingVertical: 9, alignItems: 'center' },
+    outcomeButtonText: { fontFamily: fonts.monoBold, fontSize: 11.5, letterSpacing: 1 },
+    reopenText: { fontFamily: fonts.sans, fontSize: 11.5, color: colors.textTertiary, textAlign: 'center', marginTop: 10, marginBottom: 4 },
 
     chartButton: {
       borderWidth: 1, borderColor: colors.accent, borderRadius: radius.md,

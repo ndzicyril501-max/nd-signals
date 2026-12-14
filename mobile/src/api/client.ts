@@ -1,4 +1,4 @@
-import { SignalDetail, SignalListItem } from '../types/signal';
+import { Outcome, Side, SignalDetail, SignalListItem } from '../types/signal';
 import { Performance, ScanStatus, StatsSummary } from '../types/stats';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8080';
@@ -19,8 +19,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
-export function fetchSignals(opts?: { minScore?: number; active?: boolean }): Promise<SignalListItem[]> {
+export interface SignalQuery {
+  minScore?: number;
+  active?: boolean;
+  side?: Side;
+}
+
+export function fetchSignals(opts?: SignalQuery): Promise<SignalListItem[]> {
   const params = new URLSearchParams();
+  if (opts?.side) params.set('side', opts.side);
   if (opts?.minScore != null) params.set('min_score', String(opts.minScore));
   if (opts?.active != null) params.set('active', String(opts.active));
   const query = params.toString();
@@ -31,6 +38,15 @@ export function fetchSignalDetail(id: number): Promise<SignalDetail> {
   return request<SignalDetail>(`/signals/${id}`);
 }
 
+export function setSignalTaken(id: number, taken: boolean): Promise<SignalDetail> {
+  return request<SignalDetail>(`/signals/${id}/taken`, { method: 'POST', body: JSON.stringify({ taken }) });
+}
+
+// outcome null re-opens a signal whose outcome was recorded by mistake.
+export function setSignalOutcome(id: number, outcome: Outcome | null): Promise<SignalDetail> {
+  return request<SignalDetail>(`/signals/${id}/outcome`, { method: 'POST', body: JSON.stringify({ outcome }) });
+}
+
 export function fetchStatsSummary(): Promise<StatsSummary> {
   return request<StatsSummary>('/stats/summary');
 }
@@ -39,8 +55,8 @@ export function fetchScanStatus(): Promise<ScanStatus> {
   return request<ScanStatus>('/scan-status');
 }
 
-export function fetchPerformance(): Promise<Performance> {
-  return request<Performance>('/stats/performance');
+export function fetchPerformance(takenOnly = false): Promise<Performance> {
+  return request<Performance>(`/stats/performance${takenOnly ? '?taken_only=true' : ''}`);
 }
 
 export function registerDevice(expoPushToken: string, platform: 'ios' | 'android'): Promise<unknown> {
